@@ -6,6 +6,7 @@ public enum NavigationDestination: Hashable, Identifiable {
     case overview
     case subsystem(SubsystemType)
     case processes
+    case diskCleanup
     case incidentLog
     case settings
 
@@ -14,6 +15,7 @@ public enum NavigationDestination: Hashable, Identifiable {
         case .overview: return "overview"
         case .subsystem(let sub): return "sub.\(sub.rawValue)"
         case .processes: return "processes"
+        case .diskCleanup: return "diskCleanup"
         case .incidentLog: return "incidentLog"
         case .settings: return "settings"
         }
@@ -22,6 +24,7 @@ public enum NavigationDestination: Hashable, Identifiable {
 
 @MainActor
 public final class AppState: ObservableObject {
+    public let cleanupManager = CleanupManager()
     @Published public var columnVisibility: NavigationSplitViewVisibility = .all
     @Published public var selectedDestination: NavigationDestination = .overview
     @Published public var currentSnapshot: SystemSnapshot?

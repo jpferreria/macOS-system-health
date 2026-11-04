@@ -17,6 +17,9 @@ public struct MainDashboardView: View {
                     NavigationLink(value: NavigationDestination.processes) {
                         Label("Process Explorer", systemImage: "list.bullet.rectangle.portrait")
                     }
+                    NavigationLink(value: NavigationDestination.diskCleanup) {
+                        Label("Disk Cleanup", systemImage: "trash.slash.fill")
+                    }
                     NavigationLink(value: NavigationDestination.incidentLog) {
                         HStack {
                             Label("Incident Log", systemImage: "bell.badge.waveform.fill")
@@ -68,6 +71,8 @@ public struct MainDashboardView: View {
                     SubsystemDetailView(subsystem: sub, appState: appState)
                 case .processes:
                     ProcessTableView(appState: appState)
+                case .diskCleanup:
+                    DiskCleanupView(appState: appState, cleanupManager: appState.cleanupManager)
                 case .incidentLog:
                     incidentLogView
                 case .settings:

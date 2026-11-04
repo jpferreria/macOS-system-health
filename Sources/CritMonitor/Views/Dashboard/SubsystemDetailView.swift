@@ -18,6 +18,15 @@ public struct SubsystemDetailView: View {
                     Label(subsystem.rawValue + " Subsystem Diagnostics", systemImage: subsystem.systemImage)
                         .font(.title2.bold())
                     Spacer()
+                    if subsystem == .storage {
+                        Button {
+                            appState.selectedDestination = .diskCleanup
+                        } label: {
+                            Label("Open Disk Cleanup", systemImage: "trash.slash.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.teal)
+                    }
                     Picker("History Window", selection: Binding(
                         get: { appState.chartWindowSeconds },
                         set: { appState.updateChartWindow($0) }

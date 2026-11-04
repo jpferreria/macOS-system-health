@@ -152,6 +152,15 @@ public struct OverviewTabView: View {
                             .font(.system(.callout, design: .monospaced).bold())
                             .foregroundStyle(issue.severity == .critical ? .red : .orange)
 
+                        if issue.subsystem == .storage && issue.offendingPID == nil {
+                            Button("Clean Disk") {
+                                appState.selectedDestination = .diskCleanup
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.teal)
+                            .controlSize(.small)
+                        }
+
                         if let pid = issue.offendingPID {
                             if let proc = appState.currentSnapshot?.processes.first(where: { $0.pid == pid }) {
                                 Button("Inspect") {
