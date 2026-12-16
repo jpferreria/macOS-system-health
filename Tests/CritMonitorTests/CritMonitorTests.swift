@@ -331,4 +331,152 @@ final class CritMonitorTests: XCTestCase {
         stream.stop()
         XCTAssertFalse(samples.isEmpty)
     }
+
+    func testAllowlistAndSnoozeFiltering() {
+        let detector = IssueDetector()
+        var config = ThresholdConfig.default
+        config.sustainedBreachTicksRequired = 1
+        config.ignoredProcessNames = ["Ollama"]
+        config.snoozedRules = ["sys.memory.pressure.critical": Date().addingTimeInterval(3600)]
+
+        let ollama = ProcessMetrics(
+            pid: 4242,
+            name: "ollama",
+            memoryFootprintBytes: 8 * 1024 * 1024 * 1024,
+            cpuPercent: 250.0,
+            energyImpactScore: 260.0
+        )
+
+        let snap = SystemSnapshot(
+            memory: MemorySystemMetrics(
+                totalRAMBytes: 16 * 1024 * 1024 * 1024,
+                usedRAMBytes: 15 * 1024 * 1024 * 1024,
+                activeBytes: 8 * 1024 * 1024 * 1024,
+                wiredBytes: 4 * 1024 * 1024 * 1024,
+                compressedBytes: 3 * 1024 * 1024 * 1024,
+                freeBytes: 1 * 1024 * 1024 * 1024,
+                swapUsedBytes: 8 * 1024 * 1024 * 1024,
+                swapTotalBytes: 10 * 1024 * 1024 * 1024,
+                pressureLevel: .critical
+            ),
+            storage: StorageSystemMetrics(
+                volumeName: "Macintosh HD",
+                totalDiskBytes: 500 * 1024 * 1024 * 1024,
+                availableDiskBytes: 200 * 1024 * 1024 * 1024,
+                usedDiskBytes: 300 * 1024 * 1024 * 1024,
+                aggregateReadBytesPerSec: 0,
+                aggregateWriteBytesPerSec: 0
+            ),
+            network: NetworkSystemMetrics(
+                primaryInterface: "en0",
+                isConnected: true,
+                rxBytesPerSec: 0,
+                txBytesPerSec: 0,
+                totalRxBytes: 0,
+                totalTxBytes: 0,
+                packetErrorsPerSec: 0,
+                retransmitRatePercent: 0
+            ),
+            battery: BatterySystemMetrics(
+                hasBattery: true,
+                isCharging: false,
+                isPluggedIn: true,
+                chargePercent: 95.0,
+                healthPercent: 100.0,
+                cycleCount: 10,
+                dischargeWatts: 0,
+                timeRemainingMinutes: nil,
+                thermalState: .nominal,
+                totalCPUUsagePercent: 250.0
+            ),
+            processes: [ollama]
+        )
+
+        let issues = detector.evaluate(snapshot: snap, config: config)
+        XCTAssertFalse(issues.contains(where: { $0.offendingProcessName?.lowercased() == "ollama" }))
+        XCTAssertFalse(issues.contains(where: { $0.ruleId == "sys.memory.pressure.critical" }))
+        XCTAssertTrue(issues.contains(where: { $0.ruleId == "sys.memory.swap.critical" }))
+    }
+
+    func testProcessGroupingOutermostAppBundle() {
+        let appMain = ProcessMetrics(
+            pid: 5001,
+            name: "Antigravity",
+            executablePath: "/Applications/Antigravity.app/Contents/MacOS/Electron",
+            memoryFootprintBytes: 400 * 1024 * 1024,
+            cpuPercent: 12.0
+        )
+        let appHelper = ProcessMetrics(
+            pid: 5002,
+            name: "Antigravity Helper (Renderer)",
+            executablePath: "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper (Renderer).app/Contents/MacOS/Antigravity Helper (Renderer)",
+            memoryFootprintBytes: 600 * 1024 * 1024,
+            cpuPercent: 28.0
+        )
+
+        let groups = ProcessGroupingService.groupProcesses([appMain, appHelper], sortBy: .memory)
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups[0].name, "Antigravity")
+        XCTAssertEqual(groups[0].totalMemoryBytes, 1000 * 1024 * 1024)
+        XCTAssertEqual(groups[0].totalCPUPercent, 40.0, accuracy: 0.01)
+    }
+
+    func testHistoryStorePersistenceRoundTrip() {
+        let fm = FileManager.default
+        let url = fm.temporaryDirectory.appendingPathComponent("critmonitor-test-hist-\(UUID().uuidString).json")
+        defer { try? fm.removeItem(at: url) }
+
+        let snap = SystemSnapshot(
+            memory: MemorySystemMetrics(
+                totalRAMBytes: 16 * 1024 * 1024 * 1024,
+                usedRAMBytes: 8 * 1024 * 1024 * 1024,
+                activeBytes: 4 * 1024 * 1024 * 1024,
+                wiredBytes: 2 * 1024 * 1024 * 1024,
+                compressedBytes: 0,
+                freeBytes: 8 * 1024 * 1024 * 1024,
+                swapUsedBytes: 0,
+                swapTotalBytes: 2 * 1024 * 1024 * 1024,
+                pressureLevel: .normal
+            ),
+            storage: StorageSystemMetrics(
+                volumeName: "Macintosh HD",
+                totalDiskBytes: 500 * 1024 * 1024 * 1024,
+                availableDiskBytes: 200 * 1024 * 1024 * 1024,
+                usedDiskBytes: 300 * 1024 * 1024 * 1024,
+                aggregateReadBytesPerSec: 0,
+                aggregateWriteBytesPerSec: 0
+            ),
+            network: NetworkSystemMetrics(
+                primaryInterface: "en0",
+                isConnected: true,
+                rxBytesPerSec: 0,
+                txBytesPerSec: 0,
+                totalRxBytes: 0,
+                totalTxBytes: 0,
+                packetErrorsPerSec: 0,
+                retransmitRatePercent: 0
+            ),
+            battery: BatterySystemMetrics(
+                hasBattery: true,
+                isCharging: false,
+                isPluggedIn: true,
+                chargePercent: 95.0,
+                healthPercent: 100.0,
+                cycleCount: 10,
+                dischargeWatts: 0,
+                timeRemainingMinutes: nil,
+                thermalState: .nominal,
+                totalCPUUsagePercent: 10.0
+            ),
+            processes: []
+        )
+
+        let writer = HistoryStore(persistenceURL: url)
+        writer.append(snapshot: snap)
+        writer.saveToDisk()
+
+        let reader = HistoryStore(persistenceURL: url)
+        reader.loadFromDisk()
+        XCTAssertEqual(reader.recentPoints(lastSeconds: 86400).count, 1)
+    }
 }

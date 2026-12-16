@@ -315,7 +315,19 @@ public final class IssueDetector: @unchecked Sendable {
             }
         }
 
-        return confirmedIssues.sorted { lhs, rhs in
+        let filteredIssues = confirmedIssues.filter { issue in
+            if config.isRuleSnoozed(issue.ruleId, now: now) {
+                return false
+            }
+            if issue.ruleId.hasPrefix("proc."),
+               let procName = issue.offendingProcessName,
+               config.isProcessIgnored(procName) {
+                return false
+            }
+            return true
+        }
+
+        return filteredIssues.sorted { lhs, rhs in
             if lhs.severity != rhs.severity {
                 return lhs.severity > rhs.severity
             }

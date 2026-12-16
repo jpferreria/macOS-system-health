@@ -113,6 +113,24 @@ public struct MainDashboardView: View {
         .sheet(item: $appState.inspectedProcess) { proc in
             ProcessInspectorSheet(process: proc, appState: appState)
         }
+        .alert(
+            appState.pendingConfirmation?.title ?? "Confirm Action",
+            isPresented: Binding(
+                get: { appState.pendingConfirmation != nil },
+                set: { if !$0 { appState.pendingConfirmation = nil } }
+            )
+        ) {
+            if let pending = appState.pendingConfirmation {
+                Button(pending.confirmButtonTitle, role: .destructive) {
+                    appState.executeConfirmedAction()
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                appState.pendingConfirmation = nil
+            }
+        } message: {
+            Text(appState.pendingConfirmation?.message ?? "")
+        }
         .frame(minWidth: 920, minHeight: 620)
     }
 

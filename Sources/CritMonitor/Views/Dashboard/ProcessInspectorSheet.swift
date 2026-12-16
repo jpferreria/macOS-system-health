@@ -14,9 +14,16 @@ public struct ProcessInspectorSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             // Header
             HStack {
-                Image(systemName: process.isSystemCritical ? "lock.shield.fill" : "cpu.fill")
-                    .font(.largeTitle)
-                    .foregroundStyle(process.isSystemCritical ? .orange : .blue)
+                if let appIcon = AppIconCache.shared.icon(for: process) {
+                    Image(nsImage: appIcon)
+                        .resizable()
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                } else {
+                    Image(systemName: process.isSystemCritical ? "lock.shield.fill" : "cpu.fill")
+                        .font(.largeTitle)
+                        .foregroundStyle(process.isSystemCritical ? .orange : .blue)
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Text(process.name)
@@ -144,6 +151,18 @@ public struct ProcessInspectorSheet: View {
                     .buttonStyle(.bordered)
                 }
 
+                let isIgnored = appState.config.isProcessIgnored(process.name)
+                Button {
+                    if isIgnored {
+                        appState.unignoreProcess(name: process.name)
+                    } else {
+                        appState.ignoreProcess(name: process.name)
+                    }
+                } label: {
+                    Label(isIgnored ? "Un-ignore Alerts" : "Ignore Alerts", systemImage: isIgnored ? "bell.fill" : "bell.slash")
+                }
+                .buttonStyle(.bordered)
+
                 Spacer()
 
                 Button("Graceful Terminate (SIGTERM)") {
@@ -156,9 +175,9 @@ public struct ProcessInspectorSheet: View {
                 .disabled(process.isSystemCritical)
 
                 Button("Force Quit (SIGKILL)") {
-                    appState.terminateProcess(process, force: true)
                     appState.inspectedProcess = nil
                     dismiss()
+                    appState.requestForceKillProcess(process)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)

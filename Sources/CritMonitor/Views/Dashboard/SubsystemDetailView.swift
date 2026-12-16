@@ -34,10 +34,11 @@ public struct SubsystemDetailView: View {
                         Text("5m").tag(TimeInterval(300))
                         Text("15m").tag(TimeInterval(900))
                         Text("1h").tag(TimeInterval(3600))
+                        Text("24h").tag(TimeInterval(86400))
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(width: 200)
+                    .frame(width: 240)
                 }
 
                 // Active Issues for this Subsystem
@@ -55,6 +56,18 @@ public struct SubsystemDetailView: View {
                                 Spacer()
                                 Text(issue.metricSummary)
                                     .font(.system(.callout, design: .monospaced).bold())
+                                Button("Snooze 1h") {
+                                    appState.snoozeIssue(issue)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                if issue.ruleId.hasPrefix("proc."), let procName = issue.offendingProcessName {
+                                    Button("Ignore") {
+                                        appState.ignoreProcess(name: procName)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
                                 if issue.offendingPID != nil && !issue.isSystemProtectedProcess {
                                     Button("Terminate Process") {
                                         appState.terminateIssueOffender(issue, force: false)
@@ -78,9 +91,19 @@ public struct SubsystemDetailView: View {
 
                 // Primary Historical Chart
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("\(subsystem.rawValue) Historical Trend")
-                        .font(.headline)
+                    HStack {
+                        Text("\(subsystem.rawValue) Historical Trend")
+                            .font(.headline)
+                        Spacer()
+                        if let hoverDate = appState.hoveredChartDate,
+                           let pt = appState.nearestChartPoint(to: hoverDate) {
+                            Text(scrubbedReadout(for: pt))
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     subsystemChart
+                        .chartXSelection(value: $appState.hoveredChartDate)
                         .frame(height: 220)
                 }
                 .padding(16)
@@ -96,8 +119,16 @@ public struct SubsystemDetailView: View {
                         ForEach(sortedProcessesForSubsystem.prefix(15)) { proc in
                             HStack {
                                 HStack(spacing: 8) {
-                                    Image(systemName: proc.isSystemCritical ? "lock.shield" : "gearshape.2.fill")
-                                        .foregroundStyle(proc.isSystemCritical ? Color.secondary : Color.accentColor)
+                                    if let appIcon = AppIconCache.shared.icon(for: proc) {
+                                        Image(nsImage: appIcon)
+                                            .resizable()
+                                            .frame(width: 20, height: 20)
+                                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                                    } else {
+                                        Image(systemName: proc.isSystemCritical ? "lock.shield" : "gearshape.2.fill")
+                                            .foregroundStyle(proc.isSystemCritical ? Color.secondary : Color.accentColor)
+                                            .frame(width: 20, height: 20)
+                                    }
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(proc.name).font(.callout.weight(.medium))
                                         Text("PID \(proc.pid) • User: \(proc.user)")
@@ -196,37 +227,100 @@ public struct SubsystemDetailView: View {
 
     @ViewBuilder
     private var subsystemChart: some View {
+        let incidents = appState.criticalIncidentTimestamps(for: subsystem)
         switch subsystem {
         case .memory:
-            Chart(appState.chartPoints) { pt in
-                AreaMark(x: .value("Time", pt.timestamp), y: .value("Used GB", pt.memoryUsedGB))
-                    .foregroundStyle(.blue.opacity(0.25))
-                LineMark(x: .value("Time", pt.timestamp), y: .value("Used GB", pt.memoryUsedGB))
-                    .foregroundStyle(.blue)
-                LineMark(x: .value("Time", pt.timestamp), y: .value("Swap GB", pt.swapUsedGB))
-                    .foregroundStyle(.red)
+            Chart {
+                ForEach(appState.chartPoints) { pt in
+                    AreaMark(x: .value("Time", pt.timestamp), y: .value("Used GB", pt.memoryUsedGB))
+                        .foregroundStyle(.blue.opacity(0.25))
+                    LineMark(x: .value("Time", pt.timestamp), y: .value("Used GB", pt.memoryUsedGB))
+                        .foregroundStyle(.blue)
+                    LineMark(x: .value("Time", pt.timestamp), y: .value("Swap GB", pt.swapUsedGB))
+                        .foregroundStyle(.red)
+                }
+                ForEach(Array(incidents.enumerated()), id: \.offset) { _, ts in
+                    RuleMark(x: .value("Incident", ts))
+                        .foregroundStyle(.red.opacity(0.65))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                }
+                if let hover = appState.hoveredChartDate {
+                    RuleMark(x: .value("Hover", hover))
+                        .foregroundStyle(.secondary.opacity(0.5))
+                        .lineStyle(StrokeStyle(lineWidth: 1))
+                }
             }
         case .storage:
-            Chart(appState.chartPoints) { pt in
-                LineMark(x: .value("Time", pt.timestamp), y: .value("Write MB/s", pt.diskWriteMBps), series: .value("I/O", "Write MB/s"))
-                    .foregroundStyle(.orange)
-                LineMark(x: .value("Time", pt.timestamp), y: .value("Read MB/s", pt.diskReadMBps), series: .value("I/O", "Read MB/s"))
-                    .foregroundStyle(.teal)
+            Chart {
+                ForEach(appState.chartPoints) { pt in
+                    LineMark(x: .value("Time", pt.timestamp), y: .value("Write MB/s", pt.diskWriteMBps), series: .value("I/O", "Write MB/s"))
+                        .foregroundStyle(.orange)
+                    LineMark(x: .value("Time", pt.timestamp), y: .value("Read MB/s", pt.diskReadMBps), series: .value("I/O", "Read MB/s"))
+                        .foregroundStyle(.teal)
+                }
+                ForEach(Array(incidents.enumerated()), id: \.offset) { _, ts in
+                    RuleMark(x: .value("Incident", ts))
+                        .foregroundStyle(.red.opacity(0.65))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                }
+                if let hover = appState.hoveredChartDate {
+                    RuleMark(x: .value("Hover", hover))
+                        .foregroundStyle(.secondary.opacity(0.5))
+                        .lineStyle(StrokeStyle(lineWidth: 1))
+                }
             }
         case .network:
-            Chart(appState.chartPoints) { pt in
-                LineMark(x: .value("Time", pt.timestamp), y: .value("RX MB/s", pt.netRxMBps), series: .value("Dir", "Download"))
-                    .foregroundStyle(.indigo)
-                LineMark(x: .value("Time", pt.timestamp), y: .value("TX MB/s", pt.netTxMBps), series: .value("Dir", "Upload"))
-                    .foregroundStyle(.purple)
+            Chart {
+                ForEach(appState.chartPoints) { pt in
+                    LineMark(x: .value("Time", pt.timestamp), y: .value("RX MB/s", pt.netRxMBps), series: .value("Dir", "Download"))
+                        .foregroundStyle(.indigo)
+                    LineMark(x: .value("Time", pt.timestamp), y: .value("TX MB/s", pt.netTxMBps), series: .value("Dir", "Upload"))
+                        .foregroundStyle(.purple)
+                }
+                ForEach(Array(incidents.enumerated()), id: \.offset) { _, ts in
+                    RuleMark(x: .value("Incident", ts))
+                        .foregroundStyle(.red.opacity(0.65))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                }
+                if let hover = appState.hoveredChartDate {
+                    RuleMark(x: .value("Hover", hover))
+                        .foregroundStyle(.secondary.opacity(0.5))
+                        .lineStyle(StrokeStyle(lineWidth: 1))
+                }
             }
         case .battery:
-            Chart(appState.chartPoints) { pt in
-                LineMark(x: .value("Time", pt.timestamp), y: .value("CPU %", pt.totalCPUPercent), series: .value("Metric", "Total CPU %"))
-                    .foregroundStyle(.green)
-                LineMark(x: .value("Time", pt.timestamp), y: .value("Watts", pt.batteryDischargeWatts * 10), series: .value("Metric", "Watts (x10)"))
-                    .foregroundStyle(.orange)
+            Chart {
+                ForEach(appState.chartPoints) { pt in
+                    LineMark(x: .value("Time", pt.timestamp), y: .value("CPU %", pt.totalCPUPercent), series: .value("Metric", "Total CPU %"))
+                        .foregroundStyle(.green)
+                    LineMark(x: .value("Time", pt.timestamp), y: .value("Watts", pt.batteryDischargeWatts * 10), series: .value("Metric", "Watts (x10)"))
+                        .foregroundStyle(.orange)
+                }
+                ForEach(Array(incidents.enumerated()), id: \.offset) { _, ts in
+                    RuleMark(x: .value("Incident", ts))
+                        .foregroundStyle(.red.opacity(0.65))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                }
+                if let hover = appState.hoveredChartDate {
+                    RuleMark(x: .value("Hover", hover))
+                        .foregroundStyle(.secondary.opacity(0.5))
+                        .lineStyle(StrokeStyle(lineWidth: 1))
+                }
             }
+        }
+    }
+
+    private func scrubbedReadout(for pt: TimeSeriesPoint) -> String {
+        let timeStr = pt.timestamp.formatted(date: .omitted, time: .standard)
+        switch subsystem {
+        case .memory:
+            return "\(timeStr) • Used: \(String(format: "%.2f GB", pt.memoryUsedGB)) • Swap: \(String(format: "%.2f GB", pt.swapUsedGB))"
+        case .storage:
+            return "\(timeStr) • Read: \(String(format: "%.1f MB/s", pt.diskReadMBps)) • Write: \(String(format: "%.1f MB/s", pt.diskWriteMBps))"
+        case .network:
+            return "\(timeStr) • ↓ \(String(format: "%.2f MB/s", pt.netRxMBps)) • ↑ \(String(format: "%.2f MB/s", pt.netTxMBps))"
+        case .battery:
+            return "\(timeStr) • CPU: \(String(format: "%.0f%%", pt.totalCPUPercent)) • Drain: \(String(format: "%.1fW", pt.batteryDischargeWatts))"
         }
     }
 

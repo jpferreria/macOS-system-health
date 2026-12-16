@@ -18,7 +18,8 @@ let package = Package(
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("Charts"),
                 .linkedFramework("IOKit"),
-                .linkedFramework("UserNotifications")
+                .linkedFramework("UserNotifications"),
+                .linkedFramework("ServiceManagement")
             ]
         ),
         .testTarget(

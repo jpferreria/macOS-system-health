@@ -21,7 +21,99 @@ public struct ThresholdSettingsView: View {
                     .buttonStyle(.bordered)
                 }
 
-                // 1. General & Notifications
+                // 1. macOS Integration & Safety
+                settingsGroup(title: "macOS Integration & Safety", icon: "macwindow.on.rectangle") {
+                    HStack {
+                        Toggle(
+                            "Launch CritMonitor at Login",
+                            isOn: Binding(
+                                get: { appState.isLaunchAtLoginEnabled },
+                                set: { appState.setLaunchAtLogin($0) }
+                            )
+                        )
+                        .font(.callout)
+                        Spacer()
+                        Text(appState.launchAtLoginStatus)
+                            .font(.caption.bold())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.primary.opacity(0.08))
+                            .clipShape(Capsule())
+                    }
+                    Toggle(
+                        "Run in Menu Bar when Window Closed (Hide Dock Icon)",
+                        isOn: $appState.config.hideDockWhenClosed
+                    )
+                    .font(.callout)
+                    Toggle(
+                        "Confirm Destructive Actions (Force Kill & Disk Cleanup)",
+                        isOn: $appState.config.confirmDestructiveActions
+                    )
+                    .font(.callout)
+                }
+
+                // 2. Alert Allowlist & Active Snoozes
+                settingsGroup(title: "Alert Allowlist & Active Snoozes", icon: "bell.slash.fill") {
+                    HStack(spacing: 8) {
+                        TextField("Process name to ignore (e.g. ollama)...", text: $appState.newIgnoredProcessInput)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 320)
+                        Button("Add") {
+                            let name = appState.newIgnoredProcessInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !name.isEmpty {
+                                appState.ignoreProcess(name: name)
+                                appState.newIgnoredProcessInput = ""
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(appState.newIgnoredProcessInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    if appState.config.ignoredProcessNames.isEmpty {
+                        Text("No ignored processes. Intentional heavy processes (like local LLMs or build servers) can be allowlisted here.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(appState.config.ignoredProcessNames, id: \.self) { procName in
+                                    HStack(spacing: 6) {
+                                        Text(procName)
+                                            .font(.caption.bold())
+                                        Button {
+                                            appState.unignoreProcess(name: procName)
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.primary.opacity(0.08))
+                                    .clipShape(Capsule())
+                                }
+                            }
+                        }
+                    }
+
+                    let activeSnoozeCount = appState.config.snoozedRules.filter { $0.value > Date() }.count
+                    HStack {
+                        Text("Active Snoozed Alerts: \(activeSnoozeCount)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if activeSnoozeCount > 0 {
+                            Button("Clear All Snoozes") {
+                                appState.clearAllSnoozes()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+
+                // 3. Sampling & Notifications
                 settingsGroup(title: "Sampling & Notifications", icon: "bell.badge.fill") {
                     sliderRow(
                         label: "Polling Interval",

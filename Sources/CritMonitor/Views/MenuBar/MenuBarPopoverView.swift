@@ -101,6 +101,15 @@ public struct MenuBarPopoverView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
+                                Button {
+                                    appState.snoozeIssue(issue)
+                                } label: {
+                                    Image(systemName: "bell.slash")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .help("Snooze alert for 1 hour")
+
                                 if issue.offendingPID != nil && !issue.isSystemProtectedProcess {
                                     Button("Kill") {
                                         appState.terminateIssueOffender(issue, force: false)
@@ -124,7 +133,7 @@ public struct MenuBarPopoverView: View {
             // Footer Actions
             HStack {
                 Button("Open Dashboard") {
-                    NSApplication.shared.activate(ignoringOtherApps: true)
+                    appState.activateDashboardWindow()
                     openWindow(id: "main-dashboard")
                 }
                 .buttonStyle(.borderedProminent)

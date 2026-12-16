@@ -31,10 +31,7 @@ public struct DiskCleanupView: View {
                 .disabled(cleanupManager.isScanning || cleanupManager.isCleaning)
 
                 Button {
-                    cleanupManager.cleanSelected {
-                        await appState.refreshNow()
-                        appState.showFeedback("Disk cleanup finished. Storage metrics refreshed.")
-                    }
+                    appState.requestDiskCleanup()
                 } label: {
                     Label("Clean Selected (\(CleanupManager.formatBytes(cleanupManager.totalSelectedBytes)))", systemImage: "sparkles")
                 }

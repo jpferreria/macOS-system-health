@@ -367,6 +367,76 @@ public struct CritMonitorApp: App {
         precondition(!streamSamples.isEmpty, "Expected NettopStreamCollector to emit non-empty per-PID samples")
         print("  [PASS] NettopStreamCollector PTY Live Stream (\(streamSamples.count) PIDs)")
 
+        // 10. Test Allowlist & Snooze filtering
+        var allowConfig = ThresholdConfig.default
+        allowConfig.sustainedBreachTicksRequired = 1
+        allowConfig.ignoredProcessNames = ["Ollama"]
+        allowConfig.snoozedRules = ["sys.memory.pressure.critical": Date().addingTimeInterval(3600)]
+        let ollamaProc = ProcessMetrics(
+            pid: 4242,
+            name: "ollama",
+            memoryFootprintBytes: 8 * 1024 * 1024 * 1024,
+            cpuPercent: 250.0,
+            energyImpactScore: 260.0
+        )
+        let allowSnap = SystemSnapshot(
+            memory: MemorySystemMetrics(
+                totalRAMBytes: 16 * 1024 * 1024 * 1024,
+                usedRAMBytes: 15 * 1024 * 1024 * 1024,
+                activeBytes: 8 * 1024 * 1024 * 1024,
+                wiredBytes: 4 * 1024 * 1024 * 1024,
+                compressedBytes: 3 * 1024 * 1024 * 1024,
+                freeBytes: 1 * 1024 * 1024 * 1024,
+                swapUsedBytes: 8 * 1024 * 1024 * 1024,
+                swapTotalBytes: 10 * 1024 * 1024 * 1024,
+                pressureLevel: .critical
+            ),
+            storage: baseSnap.storage,
+            network: baseSnap.network,
+            battery: baseSnap.battery,
+            processes: [ollamaProc]
+        )
+        let filteredDetector = IssueDetector()
+        let filteredIssues = filteredDetector.evaluate(snapshot: allowSnap, config: allowConfig)
+        precondition(!filteredIssues.contains(where: { $0.offendingProcessName?.lowercased() == "ollama" }), "Ignored process ollama should be suppressed")
+        precondition(!filteredIssues.contains(where: { $0.ruleId == "sys.memory.pressure.critical" }), "Snoozed rule should be suppressed")
+        precondition(filteredIssues.contains(where: { $0.ruleId == "sys.memory.swap.critical" }), "Non-snoozed sys rule should still fire")
+        print("  [PASS] Allowlist & Snooze Filtering")
+
+        // 11. Test ProcessGroupingService outermost .app bundle grouping
+        let appMain = ProcessMetrics(
+            pid: 5001,
+            name: "Antigravity",
+            executablePath: "/Applications/Antigravity.app/Contents/MacOS/Electron",
+            memoryFootprintBytes: 400 * 1024 * 1024,
+            cpuPercent: 12.0
+        )
+        let appHelper = ProcessMetrics(
+            pid: 5002,
+            name: "Antigravity Helper (Renderer)",
+            executablePath: "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper (Renderer).app/Contents/MacOS/Antigravity Helper (Renderer)",
+            memoryFootprintBytes: 600 * 1024 * 1024,
+            cpuPercent: 28.0
+        )
+        let groups = ProcessGroupingService.groupProcesses([appMain, appHelper], sortBy: .memory)
+        precondition(groups.count == 1, "Expected 1 combined group for Antigravity, got \(groups.count)")
+        precondition(groups[0].name == "Antigravity", "Expected group name Antigravity, got \(groups[0].name)")
+        precondition(groups[0].totalMemoryBytes == 1000 * 1024 * 1024, "Expected combined memory 1000 MB")
+        precondition(abs(groups[0].totalCPUPercent - 40.0) < 0.01, "Expected combined CPU 40%")
+        print("  [PASS] ProcessGroupingService Outermost .app Bundle Grouping")
+
+        // 12. Test Persistent HistoryStore JSON Save & Load round-trip
+        let persistURL = fm.temporaryDirectory.appendingPathComponent("critmonitor-history-\(UUID().uuidString).json")
+        defer { try? fm.removeItem(at: persistURL) }
+        let writerStore = HistoryStore(persistenceURL: persistURL)
+        writerStore.append(snapshot: baseSnap)
+        writerStore.saveToDisk()
+        let readerStore = HistoryStore(persistenceURL: persistURL)
+        readerStore.loadFromDisk()
+        let reloaded = readerStore.recentPoints(lastSeconds: 86400)
+        precondition(reloaded.count == 1, "Expected 1 persisted history point, got \(reloaded.count)")
+        print("  [PASS] HistoryStore Persistent 24h Save/Load Round-Trip")
+
         print("All CritMonitor verification checks passed!")
         Foundation.exit(0)
     }
