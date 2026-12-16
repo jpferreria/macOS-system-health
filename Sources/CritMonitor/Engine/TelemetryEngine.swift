@@ -52,9 +52,15 @@ public actor TelemetryEngine {
             var cpuPercent: Double = 0
             var idleWakeupsRate: Double = 0
 
-            if elapsedSeconds > 0,
-               let prevRaw = previousProcessSamples[pid],
-               raw.startTimeSec == prevRaw.startTimeSec {
+            let prevRaw = previousProcessSamples[pid]
+            if let prevRaw, prevRaw.startTimeSec != raw.startTimeSec {
+                historyStore.resetPID(pid)
+            }
+            let sameProcessAsPrevious = elapsedSeconds > 0
+                && prevRaw != nil
+                && raw.startTimeSec == prevRaw!.startTimeSec
+
+            if sameProcessAsPrevious, let prevRaw {
                 if raw.diskReadBytes >= prevRaw.diskReadBytes {
                     diskReadRate = Double(raw.diskReadBytes - prevRaw.diskReadBytes) / elapsedSeconds
                 }
@@ -71,7 +77,7 @@ public actor TelemetryEngine {
                 }
             }
 
-            if elapsedSeconds > 0, let curNet = netRaw, let prevNet = previousNetSamples[pid] {
+            if sameProcessAsPrevious, let curNet = netRaw, let prevNet = previousNetSamples[pid] {
                 if curNet.bytesIn >= prevNet.bytesIn {
                     netRxRate = Double(curNet.bytesIn - prevNet.bytesIn) / elapsedSeconds
                 }

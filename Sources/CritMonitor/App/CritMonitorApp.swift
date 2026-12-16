@@ -156,6 +156,118 @@ public struct CritMonitorApp: App {
         precondition(liveProcs.count > 10, "Expected >10 running processes")
         print("  [PASS] Live macOS Collectors (\(liveProcs.count) active processes sampled)")
 
+        // 5. Test Low-Memory CPU Hog detection beyond top 25 memory consumers
+        var manyProcs: [ProcessMetrics] = (0..<35).map { idx in
+            ProcessMetrics(
+                pid: pid_t(2000 + idx),
+                name: "idle_mem_\(idx)",
+                memoryFootprintBytes: UInt64(100 - idx) * 1024 * 1024,
+                cpuPercent: 1.0,
+                energyImpactScore: 1.0
+            )
+        }
+        manyProcs.append(ProcessMetrics(
+            pid: 7777,
+            name: "tiny_cpu_hog",
+            memoryFootprintBytes: 15 * 1024 * 1024,
+            cpuPercent: 300.0,
+            energyImpactScore: 300.0
+        ))
+        let cpuHogSnapshot = SystemSnapshot(
+            memory: MemorySystemMetrics(
+                totalRAMBytes: 16 * 1024 * 1024 * 1024,
+                usedRAMBytes: 8 * 1024 * 1024 * 1024,
+                activeBytes: 4 * 1024 * 1024 * 1024,
+                wiredBytes: 2 * 1024 * 1024 * 1024,
+                compressedBytes: 0,
+                freeBytes: 8 * 1024 * 1024 * 1024,
+                swapUsedBytes: 0,
+                swapTotalBytes: 2 * 1024 * 1024 * 1024,
+                pressureLevel: .normal
+            ),
+            storage: StorageSystemMetrics(
+                volumeName: "Macintosh HD",
+                totalDiskBytes: 500 * 1024 * 1024 * 1024,
+                availableDiskBytes: 200 * 1024 * 1024 * 1024,
+                usedDiskBytes: 300 * 1024 * 1024 * 1024,
+                aggregateReadBytesPerSec: 0,
+                aggregateWriteBytesPerSec: 0
+            ),
+            network: NetworkSystemMetrics(
+                primaryInterface: "en0",
+                isConnected: true,
+                rxBytesPerSec: 0,
+                txBytesPerSec: 0,
+                totalRxBytes: 0,
+                totalTxBytes: 0,
+                packetErrorsPerSec: 0,
+                retransmitRatePercent: 0
+            ),
+            battery: BatterySystemMetrics(
+                hasBattery: true,
+                isCharging: false,
+                isPluggedIn: true,
+                chargePercent: 95.0,
+                healthPercent: 100.0,
+                cycleCount: 10,
+                dischargeWatts: 0,
+                timeRemainingMinutes: nil,
+                thermalState: .nominal,
+                totalCPUUsagePercent: 335.0
+            ),
+            processes: manyProcs
+        )
+        let cpuDetector = IssueDetector()
+        _ = cpuDetector.evaluate(snapshot: cpuHogSnapshot, config: config)
+        let cpuTick2 = cpuDetector.evaluate(snapshot: cpuHogSnapshot, config: config)
+        precondition(
+            cpuTick2.contains(where: { $0.ruleId == "proc.battery.energy.7777" }),
+            "Expected low-memory CPU hog at index 35 to trigger proc.battery.energy.7777"
+        )
+        print("  [PASS] Low-Memory CPU Hog Detection Beyond Top 25")
+
+        // 6. Test CleanupManager subpath exclusion prevents double-counting and preserves excluded subdirs
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("critmonitor-selftest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+        let excludedDir = tempRoot.appendingPathComponent("Homebrew", isDirectory: true)
+        try! fm.createDirectory(at: excludedDir, withIntermediateDirectories: true)
+        let normalFile = tempRoot.appendingPathComponent("cache.bin")
+        let excludedFile = excludedDir.appendingPathComponent("pkg.bin")
+        try! Data(repeating: 0xAA, count: 1024).write(to: normalFile)
+        try! Data(repeating: 0xBB, count: 4096).write(to: excludedFile)
+
+        let measuredSize = CleanupManager.calculateSize(of: tempRoot, isInstallersOnly: false, excludedURLs: [excludedDir])
+        precondition(measuredSize == 1024, "Expected excluded size 1024, got \(measuredSize)")
+
+        let cleanSem = DispatchSemaphore(value: 0)
+        Task.detached {
+            _ = await CleanupManager.cleanDirectoryContents(at: tempRoot, excludedURLs: [excludedDir]) { _ in }
+            cleanSem.signal()
+        }
+        cleanSem.wait()
+        precondition(!fm.fileExists(atPath: normalFile.path), "Expected non-excluded cache.bin to be deleted")
+        precondition(fm.fileExists(atPath: excludedFile.path), "Expected excluded Homebrew/pkg.bin to be preserved")
+        print("  [PASS] CleanupManager Overlapping Subpath Exclusion")
+
+        // 7. Test BatteryCollector unsigned 64-bit InstantAmperage normalization
+        precondition(BatteryCollector.normalizeAmperageMA(from: Int64(-1500)) == -1500.0, "Int64(-1500) normalization failed")
+        precondition(BatteryCollector.normalizeAmperageMA(from: UInt64(bitPattern: -1500)) == -1500.0, "UInt64 two's-complement normalization failed")
+        precondition(BatteryCollector.normalizeAmperageMA(from: Double(-1500.0)) == -1500.0, "Double(-1500.0) normalization failed")
+        let dischargingWatts = BatteryCollector.computeDischargeWatts(
+            voltageMV: 12000.0,
+            rawAmperage: UInt64(bitPattern: -1500),
+            isPluggedIn: false
+        )
+        precondition(abs(dischargingWatts - 18.0) < 0.001, "Expected 18.0W discharge, got \(dischargingWatts)")
+        let pluggedChargingWatts = BatteryCollector.computeDischargeWatts(
+            voltageMV: 12000.0,
+            rawAmperage: Int(2000),
+            isPluggedIn: true
+        )
+        precondition(pluggedChargingWatts == 0.0, "Expected 0.0W discharge when plugged in and charging")
+        print("  [PASS] BatteryCollector Amperage & Wattage Normalization")
+
         print("All CritMonitor verification checks passed!")
         Foundation.exit(0)
     }

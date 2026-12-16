@@ -77,6 +77,12 @@ public final class HistoryStore: @unchecked Sendable {
         return (deltaBytes / elapsedSeconds) * 60.0
     }
 
+    public func resetPID(_ pid: pid_t) {
+        lock.lock()
+        defer { lock.unlock() }
+        pidMemoryHistory.removeValue(forKey: pid)
+    }
+
     public func pruneDeadPIDs(activePIDs: Set<pid_t>) {
         lock.lock()
         defer { lock.unlock() }

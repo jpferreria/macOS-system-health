@@ -127,4 +127,117 @@ final class CritMonitorTests: XCTestCase {
         let procs = ProcessEnumerator.sampleAllProcesses()
         XCTAssertGreaterThan(procs.count, 10)
     }
+
+    func testLowMemoryCPUHogBeyondTop25TriggersAlert() {
+        let detector = IssueDetector()
+        var config = ThresholdConfig.default
+        config.sustainedBreachTicksRequired = 2
+
+        var processes: [ProcessMetrics] = (0..<35).map { idx in
+            ProcessMetrics(
+                pid: pid_t(2000 + idx),
+                name: "idle_mem_\(idx)",
+                memoryFootprintBytes: UInt64(100 - idx) * 1024 * 1024,
+                cpuPercent: 1.0,
+                energyImpactScore: 1.0
+            )
+        }
+        processes.append(ProcessMetrics(
+            pid: 7777,
+            name: "tiny_cpu_hog",
+            memoryFootprintBytes: 15 * 1024 * 1024,
+            cpuPercent: 300.0,
+            energyImpactScore: 300.0
+        ))
+
+        let snapshot = SystemSnapshot(
+            memory: MemorySystemMetrics(
+                totalRAMBytes: 16 * 1024 * 1024 * 1024,
+                usedRAMBytes: 8 * 1024 * 1024 * 1024,
+                activeBytes: 4 * 1024 * 1024 * 1024,
+                wiredBytes: 2 * 1024 * 1024 * 1024,
+                compressedBytes: 0,
+                freeBytes: 8 * 1024 * 1024 * 1024,
+                swapUsedBytes: 0,
+                swapTotalBytes: 2 * 1024 * 1024 * 1024,
+                pressureLevel: .normal
+            ),
+            storage: StorageSystemMetrics(
+                volumeName: "Macintosh HD",
+                totalDiskBytes: 500 * 1024 * 1024 * 1024,
+                availableDiskBytes: 200 * 1024 * 1024 * 1024,
+                usedDiskBytes: 300 * 1024 * 1024 * 1024,
+                aggregateReadBytesPerSec: 0,
+                aggregateWriteBytesPerSec: 0
+            ),
+            network: NetworkSystemMetrics(
+                primaryInterface: "en0",
+                isConnected: true,
+                rxBytesPerSec: 0,
+                txBytesPerSec: 0,
+                totalRxBytes: 0,
+                totalTxBytes: 0,
+                packetErrorsPerSec: 0,
+                retransmitRatePercent: 0
+            ),
+            battery: BatterySystemMetrics(
+                hasBattery: true,
+                isCharging: false,
+                isPluggedIn: true,
+                chargePercent: 95.0,
+                healthPercent: 100.0,
+                cycleCount: 10,
+                dischargeWatts: 0,
+                timeRemainingMinutes: nil,
+                thermalState: .nominal,
+                totalCPUUsagePercent: 335.0
+            ),
+            processes: processes
+        )
+
+        _ = detector.evaluate(snapshot: snapshot, config: config)
+        let tick2 = detector.evaluate(snapshot: snapshot, config: config)
+        XCTAssertTrue(tick2.contains(where: { $0.ruleId == "proc.battery.energy.7777" }))
+    }
+
+    func testCleanupExclusionPreventsDoubleCountingAndDeletion() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("critmonitor-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let excludedDir = tempRoot.appendingPathComponent("Homebrew", isDirectory: true)
+        try fm.createDirectory(at: excludedDir, withIntermediateDirectories: true)
+
+        let normalFile = tempRoot.appendingPathComponent("cache.bin")
+        let excludedFile = excludedDir.appendingPathComponent("pkg.bin")
+        try Data(repeating: 0xAA, count: 1024).write(to: normalFile)
+        try Data(repeating: 0xBB, count: 4096).write(to: excludedFile)
+
+        let measuredSize = CleanupManager.calculateSize(of: tempRoot, isInstallersOnly: false, excludedURLs: [excludedDir])
+        XCTAssertEqual(measuredSize, 1024)
+
+        _ = await CleanupManager.cleanDirectoryContents(at: tempRoot, excludedURLs: [excludedDir]) { _ in }
+        XCTAssertFalse(fm.fileExists(atPath: normalFile.path))
+        XCTAssertTrue(fm.fileExists(atPath: excludedFile.path))
+    }
+
+    func testBatteryCollectorAmperageNormalization() {
+        XCTAssertEqual(BatteryCollector.normalizeAmperageMA(from: Int64(-1500)), -1500.0)
+        XCTAssertEqual(BatteryCollector.normalizeAmperageMA(from: UInt64(bitPattern: -1500)), -1500.0)
+        XCTAssertEqual(BatteryCollector.normalizeAmperageMA(from: Double(-1500.0)), -1500.0)
+
+        let dischargingWatts = BatteryCollector.computeDischargeWatts(
+            voltageMV: 12000.0,
+            rawAmperage: UInt64(bitPattern: -1500),
+            isPluggedIn: false
+        )
+        XCTAssertEqual(dischargingWatts, 18.0, accuracy: 0.001)
+
+        let pluggedChargingWatts = BatteryCollector.computeDischargeWatts(
+            voltageMV: 12000.0,
+            rawAmperage: Int(2000),
+            isPluggedIn: true
+        )
+        XCTAssertEqual(pluggedChargingWatts, 0.0)
+    }
 }

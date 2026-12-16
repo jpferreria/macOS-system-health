@@ -18,6 +18,7 @@ public final class IssueDetector: @unchecked Sendable {
         // 1. MEMORY SUBSYSTEM CHECKS
         // =====================================================
         if snapshot.memory.pressureLevel == .critical {
+            let topMemProc = snapshot.processes.max(by: { $0.memoryFootprintBytes < $1.memoryFootprintBytes })
             rawCandidateIssues.append(CriticalIssue(
                 ruleId: "sys.memory.pressure.critical",
                 timestamp: now,
@@ -26,8 +27,9 @@ public final class IssueDetector: @unchecked Sendable {
                 title: "Critical System Memory Pressure",
                 detail: "macOS kernel reports critical VM pressure. Swap is \(String(format: "%.1f", snapshot.memory.swapUsedGB)) GB.",
                 metricSummary: "\(String(format: "%.1f", snapshot.memory.usedGB)) / \(String(format: "%.0f", snapshot.memory.totalGB)) GB Used",
-                offendingPID: snapshot.processes.max(by: { $0.memoryFootprintBytes < $1.memoryFootprintBytes })?.pid,
-                offendingProcessName: snapshot.processes.max(by: { $0.memoryFootprintBytes < $1.memoryFootprintBytes })?.name
+                offendingPID: topMemProc?.pid,
+                offendingProcessName: topMemProc?.name,
+                isSystemProtectedProcess: topMemProc?.isSystemCritical ?? false
             ))
         } else if snapshot.memory.pressureLevel == .warning {
             rawCandidateIssues.append(CriticalIssue(
@@ -53,7 +55,7 @@ public final class IssueDetector: @unchecked Sendable {
             ))
         }
 
-        for proc in snapshot.processes.prefix(30) {
+        for proc in snapshot.processes {
             if proc.memoryMB >= config.processMemoryCriticalMB {
                 rawCandidateIssues.append(CriticalIssue(
                     ruleId: "proc.memory.footprint.crit.\(proc.pid)",
@@ -272,7 +274,7 @@ public final class IssueDetector: @unchecked Sendable {
             ))
         }
 
-        for proc in snapshot.processes.prefix(25) {
+        for proc in snapshot.processes {
             if proc.cpuPercent >= config.processCPUOnBatteryCriticalPercent || proc.energyImpactScore >= config.processEnergyScoreCritical {
                 let severity: IssueSeverity = (!snapshot.battery.isPluggedIn || proc.cpuPercent >= 200.0) ? .critical : .warning
                 rawCandidateIssues.append(CriticalIssue(

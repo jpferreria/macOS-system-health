@@ -6,4 +6,4 @@ DerivedData/
 .swiftpm/
 *.xcodeproj/project.xcworkspace/
 *.xcodeproj/xcuserdata/
-CritMonitor.app/
+*.app/

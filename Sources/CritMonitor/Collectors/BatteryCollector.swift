@@ -3,6 +3,41 @@ import IOKit
 import IOKit.ps
 
 public enum BatteryCollector {
+    public static func normalizeAmperageMA(from rawValue: Any?) -> Double {
+        if let signed = rawValue as? Int64 {
+            return Double(signed)
+        }
+        if let unsigned = rawValue as? UInt64 {
+            return Double(Int64(bitPattern: unsigned))
+        }
+        if let intVal = rawValue as? Int {
+            return Double(intVal)
+        }
+        if let num = rawValue as? NSNumber {
+            let objCType = String(cString: num.objCType)
+            if objCType == "f" || objCType == "d" {
+                return num.doubleValue
+            }
+            return Double(Int64(bitPattern: num.uint64Value))
+        }
+        return 0
+    }
+
+    public static func computeDischargeWatts(
+        voltageMV: Double,
+        rawAmperage: Any?,
+        isPluggedIn: Bool
+    ) -> Double {
+        let amperageMA = normalizeAmperageMA(from: rawAmperage)
+        guard voltageMV > 0, amperageMA != 0 else { return 0 }
+        let watts = abs(voltageMV * amperageMA) / 1_000_000.0
+        guard watts <= 300.0 else { return 0 }
+        if !isPluggedIn || amperageMA < 0 {
+            return watts
+        }
+        return 0
+    }
+
     public static func collectBatteryMetrics(totalCPUUsagePercent: Double) -> BatterySystemMetrics {
         let thermalState = ProcessInfo.processInfo.thermalState
 
@@ -69,13 +104,12 @@ public enum BatteryCollector {
 
                 // Live Wattage from Voltage (mV) * InstantAmperage (mA)
                 let voltageMV = (props["Voltage"] as? Double) ?? 0
-                let amperageMA = (props["InstantAmperage"] as? Double) ?? (props["Amperage"] as? Double) ?? 0
-                if voltageMV > 0 && amperageMA != 0 {
-                    let watts = abs(voltageMV * amperageMA) / 1_000_000.0
-                    if !isPluggedIn || amperageMA < 0 {
-                        dischargeWatts = watts
-                    }
-                }
+                let rawAmperage = props["InstantAmperage"] ?? props["Amperage"]
+                dischargeWatts = computeDischargeWatts(
+                    voltageMV: voltageMV,
+                    rawAmperage: rawAmperage,
+                    isPluggedIn: isPluggedIn
+                )
             }
         }
 

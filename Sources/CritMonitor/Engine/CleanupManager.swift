@@ -8,6 +8,7 @@ public struct CleanupCategory: Identifiable, Sendable {
     public let description: String
     public let icon: String
     public let paths: [String]
+    public let excludedSubpaths: [String]
     public var sizeBytes: Int64 = 0
     public var isSelected: Bool = true
     public var isInstallersOnly: Bool = false
@@ -18,6 +19,7 @@ public struct CleanupCategory: Identifiable, Sendable {
         description: String,
         icon: String,
         paths: [String],
+        excludedSubpaths: [String] = [],
         sizeBytes: Int64 = 0,
         isSelected: Bool = true,
         isInstallersOnly: Bool = false
@@ -27,10 +29,15 @@ public struct CleanupCategory: Identifiable, Sendable {
         self.description = description
         self.icon = icon
         self.paths = paths
+        self.excludedSubpaths = excludedSubpaths
         self.sizeBytes = sizeBytes
         self.isSelected = isSelected
         self.isInstallersOnly = isInstallersOnly
     }
+}
+
+private struct WeakCleanupRef: @unchecked Sendable {
+    weak var value: CleanupManager?
 }
 
 @MainActor
@@ -47,9 +54,10 @@ public final class CleanupManager: ObservableObject {
         CleanupCategory(
             id: "user_caches",
             name: "User Application Caches",
-            description: "General application caches in ~/Library/Caches",
+            description: "General application caches in ~/Library/Caches (excluding package manager caches)",
             icon: "folder.fill.badge.gearshape",
-            paths: ["~/Library/Caches"]
+            paths: ["~/Library/Caches"],
+            excludedSubpaths: ["~/Library/Caches/Homebrew", "~/Library/Caches/pip"]
         ),
         CleanupCategory(
             id: "package_manager_caches",
@@ -141,11 +149,17 @@ public final class CleanupManager: ObservableObject {
             var updatedSizes: [String: Int64] = [:]
 
             for cat in snapshotCategories {
+                let excludedURLs = Self.resolvedURLs(from: cat.excludedSubpaths)
                 var catSize: Int64 = 0
                 for pathStr in cat.paths {
                     let expanded = NSString(string: pathStr).expandingTildeInPath
                     let url = URL(fileURLWithPath: expanded).standardizedFileURL
-                    catSize += Self.calculateSize(of: url, isInstallersOnly: cat.isInstallersOnly, fm: fm)
+                    catSize += Self.calculateSize(
+                        of: url,
+                        isInstallersOnly: cat.isInstallersOnly,
+                        excludedURLs: excludedURLs,
+                        fm: fm
+                    )
                 }
                 updatedSizes[cat.id] = catSize
                 let capturedSize = catSize
@@ -179,14 +193,16 @@ public final class CleanupManager: ObservableObject {
         statusMessage = "Cleaning \(selectedCategories.count) selected categories..."
         appendLog("Starting cleanup of \(selectedCategories.count) categories (\(Self.formatBytes(expectedBytes)))...")
 
-        Task.detached(priority: .userInitiated) { [weak self] in
+        let weakRef = WeakCleanupRef(value: self)
+        Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
             var deletedFilesCount = 0
             var errorCount = 0
 
             for cat in selectedCategories {
+                let excludedURLs = Self.resolvedURLs(from: cat.excludedSubpaths)
                 await MainActor.run {
-                    self?.appendLog("Cleaning category: \(cat.name)...")
+                    weakRef.value?.appendLog("Cleaning category: \(cat.name)...")
                 }
 
                 for pathStr in cat.paths {
@@ -196,15 +212,19 @@ public final class CleanupManager: ObservableObject {
                     if cat.isInstallersOnly {
                         let (removed, errs) = await Self.cleanInstallers(in: url, fm: fm) { msg in
                             Task { @MainActor in
-                                self?.appendLog(msg)
+                                weakRef.value?.appendLog(msg)
                             }
                         }
                         deletedFilesCount += removed
                         errorCount += errs
                     } else {
-                        let (removed, errs) = await Self.cleanDirectoryContents(at: url, fm: fm) { msg in
+                        let (removed, errs) = await Self.cleanDirectoryContents(
+                            at: url,
+                            excludedURLs: excludedURLs,
+                            fm: fm
+                        ) { msg in
                             Task { @MainActor in
-                                self?.appendLog(msg)
+                                weakRef.value?.appendLog(msg)
                             }
                         }
                         deletedFilesCount += removed
@@ -217,14 +237,19 @@ public final class CleanupManager: ObservableObject {
                 for pathStr in cat.paths {
                     let expanded = NSString(string: pathStr).expandingTildeInPath
                     let url = URL(fileURLWithPath: expanded).standardizedFileURL
-                    remainingSize += Self.calculateSize(of: url, isInstallersOnly: cat.isInstallersOnly, fm: fm)
+                    remainingSize += Self.calculateSize(
+                        of: url,
+                        isInstallersOnly: cat.isInstallersOnly,
+                        excludedURLs: excludedURLs,
+                        fm: fm
+                    )
                 }
                 let finalRemaining = remainingSize
 
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    if let idx = self.categories.firstIndex(where: { $0.id == cat.id }) {
-                        self.categories[idx].sizeBytes = finalRemaining
+                await MainActor.run {
+                    guard let strongSelf = weakRef.value else { return }
+                    if let idx = strongSelf.categories.firstIndex(where: { $0.id == cat.id }) {
+                        strongSelf.categories[idx].sizeBytes = finalRemaining
                     }
                 }
             }
@@ -232,17 +257,40 @@ public final class CleanupManager: ObservableObject {
             let finalDeletedCount = deletedFilesCount
             let finalErrorCount = errorCount
 
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.isCleaning = false
-                self.lastReclaimedBytes = expectedBytes
-                self.statusMessage = "Cleanup complete — removed \(finalDeletedCount) items."
-                self.appendLog("Cleanup complete: \(finalDeletedCount) items removed (\(finalErrorCount) protected/skipped items).")
+            await MainActor.run {
+                guard let strongSelf = weakRef.value else { return }
+                strongSelf.isCleaning = false
+                strongSelf.lastReclaimedBytes = expectedBytes
+                strongSelf.statusMessage = "Cleanup complete — removed \(finalDeletedCount) items."
+                strongSelf.appendLog("Cleanup complete: \(finalDeletedCount) items removed (\(finalErrorCount) protected/skipped items).")
             }
 
             if let onComplete {
                 await onComplete()
             }
+        }
+    }
+
+    nonisolated private static func resolvedURLs(from paths: [String]) -> [URL] {
+        paths.map { pathStr in
+            let expanded = NSString(string: pathStr).expandingTildeInPath
+            return URL(fileURLWithPath: expanded).standardizedFileURL
+        }
+    }
+
+    nonisolated public static func isPathExcluded(_ candidateURL: URL, excludedURLs: [URL]) -> Bool {
+        let candidatePath = candidateURL.standardizedFileURL.path
+        return excludedURLs.contains { ex in
+            let exPath = ex.standardizedFileURL.path
+            return candidatePath == exPath || candidatePath.hasPrefix(exPath + "/")
+        }
+    }
+
+    nonisolated private static func isAncestorOfExcluded(_ candidateURL: URL, excludedURLs: [URL]) -> Bool {
+        let candidatePath = candidateURL.standardizedFileURL.path
+        return excludedURLs.contains { ex in
+            let exPath = ex.standardizedFileURL.path
+            return exPath.hasPrefix(candidatePath + "/")
         }
     }
 
@@ -253,7 +301,14 @@ public final class CleanupManager: ObservableObject {
         return installerExtensions.contains(ext)
     }
 
-    nonisolated private static func calculateSize(of url: URL, isInstallersOnly: Bool, fm: FileManager) -> Int64 {
+    nonisolated public static func calculateSize(
+        of url: URL,
+        isInstallersOnly: Bool,
+        excludedURLs: [URL] = [],
+        fm: FileManager = .default
+    ) -> Int64 {
+        if isPathExcluded(url, excludedURLs: excludedURLs) { return 0 }
+
         var total: Int64 = 0
         var isDir: ObjCBool = false
 
@@ -273,7 +328,7 @@ public final class CleanupManager: ObservableObject {
                 options: [.skipsHiddenFiles]
             ) else { return 0 }
 
-            for item in items where isInstallerFile(item) {
+            for item in items where isInstallerFile(item) && !isPathExcluded(item, excludedURLs: excludedURLs) {
                 let attrs = try? fm.attributesOfItem(atPath: item.path)
                 total += (attrs?[.size] as? Int64) ?? 0
             }
@@ -289,6 +344,10 @@ public final class CleanupManager: ObservableObject {
         }
 
         for case let fileURL as URL in enumerator {
+            if isPathExcluded(fileURL, excludedURLs: excludedURLs) {
+                enumerator.skipDescendants()
+                continue
+            }
             let attrs = try? fm.attributesOfItem(atPath: fileURL.path)
             total += (attrs?[.size] as? Int64) ?? 0
         }
@@ -322,11 +381,13 @@ public final class CleanupManager: ObservableObject {
         return (removed, errors)
     }
 
-    nonisolated private static func cleanDirectoryContents(
+    nonisolated public static func cleanDirectoryContents(
         at url: URL,
-        fm: FileManager,
+        excludedURLs: [URL] = [],
+        fm: FileManager = .default,
         log: @Sendable (String) -> Void
     ) async -> (removed: Int, errors: Int) {
+        if isPathExcluded(url, excludedURLs: excludedURLs) { return (0, 0) }
         guard let contents = try? fm.contentsOfDirectory(
             at: url,
             includingPropertiesForKeys: nil,
@@ -338,6 +399,20 @@ public final class CleanupManager: ObservableObject {
         let currentUID = getuid()
 
         for item in contents {
+            if isPathExcluded(item, excludedURLs: excludedURLs) {
+                continue
+            }
+            if isAncestorOfExcluded(item, excludedURLs: excludedURLs) {
+                let (subRemoved, subErrors) = await cleanDirectoryContents(
+                    at: item,
+                    excludedURLs: excludedURLs,
+                    fm: fm,
+                    log: log
+                )
+                removed += subRemoved
+                errors += subErrors
+                continue
+            }
             // In /tmp or /private/tmp, only remove files owned by the current user
             if url.path == "/tmp" || url.path == "/private/tmp" {
                 if let attrs = try? fm.attributesOfItem(atPath: item.path),
