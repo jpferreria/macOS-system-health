@@ -437,6 +437,80 @@ public struct CritMonitorApp: App {
         precondition(reloaded.count == 1, "Expected 1 persisted history point, got \(reloaded.count)")
         print("  [PASS] HistoryStore Persistent 24h Save/Load Round-Trip")
 
+        // 13. Test CleanupManager cross-category overlap exclusion, drill-down previews & Trash/Delete
+        let parentCat = CleanupCategory(
+            id: "parent",
+            name: "Parent Caches",
+            description: "",
+            icon: "folder",
+            paths: ["~/Library/Caches"]
+        )
+        let childCatUV = CleanupCategory(
+            id: "child_uv",
+            name: "uv",
+            description: "",
+            icon: "shippingbox",
+            paths: ["~/Library/Caches/uv"]
+        )
+        let childCatDocker = CleanupCategory(
+            id: "child_docker",
+            name: "Docker",
+            description: "",
+            icon: "shippingbox",
+            paths: ["~/Library/Caches/com.docker.docker"]
+        )
+        let effectiveExcl = CleanupManager.effectiveExcludedURLs(
+            for: parentCat,
+            allCategories: [parentCat, childCatUV, childCatDocker]
+        ).map(\.path)
+        let uvPath = CleanupManager.resolvedURLs(from: ["~/Library/Caches/uv"])[0].path
+        let dockerPath = CleanupManager.resolvedURLs(from: ["~/Library/Caches/com.docker.docker"])[0].path
+        precondition(effectiveExcl.contains(uvPath) && effectiveExcl.contains(dockerPath), "Expected effectiveExcludedURLs to include child category paths")
+
+        let previewRoot = fm.temporaryDirectory.appendingPathComponent("critmonitor-preview-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: previewRoot) }
+        let previewChildDir = previewRoot.appendingPathComponent("BigAppCache", isDirectory: true)
+        let previewExcludedDir = previewRoot.appendingPathComponent("uv", isDirectory: true)
+        try! fm.createDirectory(at: previewChildDir, withIntermediateDirectories: true)
+        try! fm.createDirectory(at: previewExcludedDir, withIntermediateDirectories: true)
+        try! Data(repeating: 0x11, count: 4096).write(to: previewChildDir.appendingPathComponent("big.dat"))
+        try! Data(repeating: 0x22, count: 512).write(to: previewRoot.appendingPathComponent("small.dat"))
+        try! Data(repeating: 0x33, count: 8192).write(to: previewExcludedDir.appendingPathComponent("ignored.dat"))
+
+        let (scannedTotal, topItems) = CleanupManager.scanCategoryItems(
+            at: previewRoot,
+            isInstallersOnly: false,
+            excludedURLs: [previewExcludedDir]
+        )
+        precondition(scannedTotal == 4608, "Expected scannedTotal 4608, got \(scannedTotal)")
+        precondition(topItems.count == 2, "Expected 2 preview items, got \(topItems.count)")
+        precondition(topItems[0].name == "BigAppCache" && topItems[0].sizeBytes == 4096, "Expected BigAppCache sorted first")
+        precondition(topItems[1].name == "small.dat" && topItems[1].sizeBytes == 512, "Expected small.dat sorted second")
+
+        let installerDir = fm.temporaryDirectory.appendingPathComponent("critmonitor-inst-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: installerDir) }
+        try! fm.createDirectory(at: installerDir, withIntermediateDirectories: true)
+        let dmgFile = installerDir.appendingPathComponent("AppInstaller.dmg")
+        let keepTxt = installerDir.appendingPathComponent("notes.txt")
+        try! Data(repeating: 0x44, count: 256).write(to: dmgFile)
+        try! Data(repeating: 0x55, count: 128).write(to: keepTxt)
+        let instSem = DispatchSemaphore(value: 0)
+        Task.detached {
+            _ = await CleanupManager.cleanInstallers(in: installerDir, moveToTrash: false) { _ in }
+            instSem.signal()
+        }
+        instSem.wait()
+        precondition(!fm.fileExists(atPath: dmgFile.path), "Expected AppInstaller.dmg to be deleted")
+        precondition(fm.fileExists(atPath: keepTxt.path), "Expected notes.txt to be preserved")
+
+        let trashTestFile = installerDir.appendingPathComponent("TrashMe.dmg")
+        try! Data(repeating: 0x66, count: 256).write(to: trashTestFile)
+        if let trashedURL = try? CleanupManager.trashOrRemoveItem(at: trashTestFile, moveToTrash: true) {
+            try? fm.removeItem(at: trashedURL)
+        }
+        precondition(!fm.fileExists(atPath: trashTestFile.path), "Expected TrashMe.dmg to be moved out of source folder")
+        print("  [PASS] CleanupManager Drill-Down Previews, Overlap Exclusion & Trash")
+
         print("All CritMonitor verification checks passed!")
         Foundation.exit(0)
     }

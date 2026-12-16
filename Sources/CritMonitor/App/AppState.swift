@@ -26,13 +26,13 @@ public enum NavigationDestination: Hashable, Identifiable {
 public enum PendingDestructiveAction: Identifiable {
     case forceKillProcess(pid: pid_t, name: String, isSystemCritical: Bool)
     case forceKillGroup(name: String, targets: [(pid: pid_t, name: String, isSystemCritical: Bool)])
-    case cleanSelectedDisk(categoryCount: Int, formattedSize: String)
+    case cleanSelectedDisk(categoryCount: Int, formattedSize: String, movesDownloadsToTrash: Bool)
 
     public var id: String {
         switch self {
         case .forceKillProcess(let pid, _, _): return "kill.\(pid)"
         case .forceKillGroup(let name, _): return "killgroup.\(name)"
-        case .cleanSelectedDisk(let count, let size): return "cleanup.\(count).\(size)"
+        case .cleanSelectedDisk(let count, let size, _): return "cleanup.\(count).\(size)"
         }
     }
 
@@ -53,8 +53,12 @@ public enum PendingDestructiveAction: Identifiable {
             return "Sending SIGKILL to '\(name)' (PID \(pid)) terminates it immediately without saving unsaved state."
         case .forceKillGroup(let name, let targets):
             return "Sending SIGKILL to \(targets.count) non-system process(es) belonging to '\(name)' will terminate them immediately without saving unsaved state."
-        case .cleanSelectedDisk(let categoryCount, let formattedSize):
-            return "This will permanently delete files across \(categoryCount) selected cleanup categor\(categoryCount == 1 ? "y" : "ies") (\(formattedSize))."
+        case .cleanSelectedDisk(let categoryCount, let formattedSize, let movesDownloadsToTrash):
+            if movesDownloadsToTrash {
+                return "This will process \(categoryCount) selected categor\(categoryCount == 1 ? "y" : "ies") (\(formattedSize)). Downloads installers will be moved to macOS Trash; other selected caches and logs will be permanently deleted."
+            } else {
+                return "This will permanently delete files across \(categoryCount) selected cleanup categor\(categoryCount == 1 ? "y" : "ies") (\(formattedSize))."
+            }
         }
     }
 
@@ -395,9 +399,15 @@ public final class AppState: ObservableObject {
         let selectedCount = cleanupManager.categories.filter { $0.isSelected && $0.sizeBytes > 0 }.count
         guard selectedCount > 0 else { return }
         let formatted = CleanupManager.formatBytes(cleanupManager.totalSelectedBytes)
+        let movesDownloads = cleanupManager.moveDownloadsToTrash
+            && cleanupManager.categories.contains { $0.id == "downloads_installers" && $0.isSelected && $0.sizeBytes > 0 }
 
         if config.confirmDestructiveActions {
-            pendingConfirmation = .cleanSelectedDisk(categoryCount: selectedCount, formattedSize: formatted)
+            pendingConfirmation = .cleanSelectedDisk(
+                categoryCount: selectedCount,
+                formattedSize: formatted,
+                movesDownloadsToTrash: movesDownloads
+            )
         } else {
             cleanupManager.cleanSelected { [weak self] in
                 await self?.refreshNow()

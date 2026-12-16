@@ -479,4 +479,65 @@ final class CritMonitorTests: XCTestCase {
         reader.loadFromDisk()
         XCTAssertEqual(reader.recentPoints(lastSeconds: 86400).count, 1)
     }
+
+    func testCleanupEffectiveExclusionsAndDrillDownPreviews() async throws {
+        let parent = CleanupCategory(
+            id: "parent",
+            name: "Parent",
+            description: "",
+            icon: "folder",
+            paths: ["~/Library/Caches"]
+        )
+        let childUV = CleanupCategory(
+            id: "uv",
+            name: "uv",
+            description: "",
+            icon: "shippingbox",
+            paths: ["~/Library/Caches/uv"]
+        )
+        let childDocker = CleanupCategory(
+            id: "docker",
+            name: "Docker",
+            description: "",
+            icon: "shippingbox",
+            paths: ["~/Library/Caches/com.docker.docker"]
+        )
+
+        let effective = CleanupManager.effectiveExcludedURLs(for: parent, allCategories: [parent, childUV, childDocker]).map(\.path)
+        XCTAssertTrue(effective.contains(CleanupManager.resolvedURLs(from: ["~/Library/Caches/uv"])[0].path))
+        XCTAssertTrue(effective.contains(CleanupManager.resolvedURLs(from: ["~/Library/Caches/com.docker.docker"])[0].path))
+
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("critmonitor-preview-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let bigDir = root.appendingPathComponent("BigAppCache", isDirectory: true)
+        let excludedDir = root.appendingPathComponent("uv", isDirectory: true)
+        try fm.createDirectory(at: bigDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: excludedDir, withIntermediateDirectories: true)
+
+        try Data(repeating: 0x11, count: 4096).write(to: bigDir.appendingPathComponent("big.dat"))
+        try Data(repeating: 0x22, count: 512).write(to: root.appendingPathComponent("small.dat"))
+        try Data(repeating: 0x33, count: 8192).write(to: excludedDir.appendingPathComponent("ignored.dat"))
+
+        let (totalSize, items) = CleanupManager.scanCategoryItems(
+            at: root,
+            isInstallersOnly: false,
+            excludedURLs: [excludedDir]
+        )
+        XCTAssertEqual(totalSize, 4608)
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items[0].name, "BigAppCache")
+        XCTAssertEqual(items[0].sizeBytes, 4096)
+        XCTAssertEqual(items[1].name, "small.dat")
+        XCTAssertEqual(items[1].sizeBytes, 512)
+
+        let dmg = root.appendingPathComponent("AppInstaller.dmg")
+        let txt = root.appendingPathComponent("notes.txt")
+        try Data(repeating: 0x44, count: 256).write(to: dmg)
+        try Data(repeating: 0x55, count: 128).write(to: txt)
+        _ = await CleanupManager.cleanInstallers(in: root, moveToTrash: false) { _ in }
+        XCTAssertFalse(fm.fileExists(atPath: dmg.path))
+        XCTAssertTrue(fm.fileExists(atPath: txt.path))
+    }
 }

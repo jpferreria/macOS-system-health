@@ -71,15 +71,23 @@ public struct DiskCleanupView: View {
 
             // Categories List
             VStack(spacing: 0) {
-                HStack {
+                HStack(spacing: 10) {
                     Text("Cleanup Categories")
                         .font(.caption.bold())
                         .foregroundStyle(.secondary)
+
                     Spacer()
+
+                    Toggle("Move Downloads to Trash", isOn: $cleanupManager.moveDownloadsToTrash)
+                        .toggleStyle(.checkbox)
+                        .font(.caption)
+                        .disabled(cleanupManager.isCleaning)
+
+                    Text("•").foregroundStyle(.secondary)
+
                     Button("Select Safe Defaults") {
                         for idx in cleanupManager.categories.indices {
-                            let id = cleanupManager.categories[idx].id
-                            cleanupManager.categories[idx].isSelected = (id != "system_caches" && id != "system_tmp")
+                            cleanupManager.categories[idx].isSelected = !cleanupManager.categories[idx].isOptInByDefault
                         }
                     }
                     .buttonStyle(.link)
@@ -104,59 +112,150 @@ public struct DiskCleanupView: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach($cleanupManager.categories) { $cat in
-                            HStack(spacing: 12) {
-                                Toggle("", isOn: $cat.isSelected)
-                                    .labelsHidden()
-                                    .disabled(cleanupManager.isScanning || cleanupManager.isCleaning)
-
-                                Image(systemName: cat.icon)
-                                    .font(.title3)
-                                    .foregroundStyle(cat.isSelected ? Color.accentColor : Color.secondary)
-                                    .frame(width: 26)
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
-                                        Text(cat.name)
-                                            .font(.callout.bold())
-                                        if cat.id == "system_caches" || cat.id == "system_tmp" {
-                                            Text("System")
+                            let isExpanded = cleanupManager.expandedCategoryIDs.contains(cat.id)
+                            VStack(spacing: 0) {
+                                HStack(spacing: 10) {
+                                    if !cat.topItems.isEmpty {
+                                        Button {
+                                            if isExpanded {
+                                                cleanupManager.expandedCategoryIDs.remove(cat.id)
+                                            } else {
+                                                cleanupManager.expandedCategoryIDs.insert(cat.id)
+                                            }
+                                        } label: {
+                                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                                                 .font(.caption2.bold())
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 1)
-                                                .background(Color.orange.opacity(0.2))
-                                                .foregroundStyle(.orange)
-                                                .clipShape(Capsule())
+                                                .foregroundStyle(.secondary)
+                                                .frame(width: 14)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("Preview largest items")
+                                    } else {
+                                        Spacer().frame(width: 14)
+                                    }
+
+                                    Toggle("", isOn: $cat.isSelected)
+                                        .labelsHidden()
+                                        .disabled(cleanupManager.isScanning || cleanupManager.isCleaning)
+
+                                    Image(systemName: cat.icon)
+                                        .font(.title3)
+                                        .foregroundStyle(cat.isSelected ? Color.accentColor : Color.secondary)
+                                        .frame(width: 24)
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(cat.name)
+                                                .font(.callout.bold())
+                                            if cat.id == "system_caches" || cat.id == "system_tmp" {
+                                                Text("System")
+                                                    .font(.caption2.bold())
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 1)
+                                                    .background(Color.orange.opacity(0.2))
+                                                    .foregroundStyle(.orange)
+                                                    .clipShape(Capsule())
+                                            } else if cat.isOptInByDefault {
+                                                Text("Opt-in")
+                                                    .font(.caption2.bold())
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 1)
+                                                    .background(Color.indigo.opacity(0.15))
+                                                    .foregroundStyle(.indigo)
+                                                    .clipShape(Capsule())
+                                            }
+                                            if cat.isInstallersOnly && cleanupManager.moveDownloadsToTrash {
+                                                Text("Trash")
+                                                    .font(.caption2.bold())
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 1)
+                                                    .background(Color.green.opacity(0.18))
+                                                    .foregroundStyle(.green)
+                                                    .clipShape(Capsule())
+                                            }
+                                            if !cat.topItems.isEmpty {
+                                                Text("\(cat.topItems.count) items")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        Text(cat.description)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Text(cat.paths.joined(separator: " • "))
+                                            .font(.system(.caption2, design: .monospaced))
+                                            .foregroundStyle(.secondary.opacity(0.8))
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+
+                                    Spacer()
+
+                                    if let firstPath = cat.paths.first {
+                                        Button {
+                                            let expanded = NSString(string: firstPath).expandingTildeInPath
+                                            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: expanded)
+                                        } label: {
+                                            Image(systemName: "folder")
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .help("Open folder in Finder")
+                                    }
+
+                                    Text(CleanupManager.formatBytes(cat.sizeBytes))
+                                        .font(.system(.callout, design: .monospaced).bold())
+                                        .foregroundStyle(cat.sizeBytes > 0 && cat.isSelected ? Color.primary : Color.secondary)
+                                        .frame(width: 95, alignment: .trailing)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+
+                                if isExpanded && !cat.topItems.isEmpty {
+                                    VStack(spacing: 0) {
+                                        ForEach(cat.topItems) { item in
+                                            HStack(spacing: 8) {
+                                                Spacer().frame(width: 44)
+                                                Image(systemName: item.isDirectory ? "folder.fill" : "doc.fill")
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .frame(width: 16)
+                                                Text(item.name)
+                                                    .font(.caption)
+                                                    .lineLimit(1)
+                                                    .truncationMode(.middle)
+                                                Spacer()
+                                                Text(CleanupManager.formatBytes(item.sizeBytes))
+                                                    .font(.system(.caption, design: .monospaced))
+                                                    .foregroundStyle(.secondary)
+                                                    .frame(width: 85, alignment: .trailing)
+
+                                                Button {
+                                                    ProcessActionService.revealInFinder(executablePath: item.path)
+                                                } label: {
+                                                    Image(systemName: "magnifyingglass")
+                                                }
+                                                .buttonStyle(.bordered)
+                                                .controlSize(.mini)
+                                                .help("Reveal in Finder")
+
+                                                Button(cat.isInstallersOnly && cleanupManager.moveDownloadsToTrash ? "Trash" : "Delete") {
+                                                    cleanupManager.removeSingleItem(item, inCategory: cat.id) {
+                                                        await appState.refreshNow()
+                                                    }
+                                                }
+                                                .buttonStyle(.bordered)
+                                                .tint(.red)
+                                                .controlSize(.mini)
+                                                .disabled(cleanupManager.isScanning || cleanupManager.isCleaning)
+                                            }
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 5)
+                                            .background(Color.primary.opacity(0.025))
                                         }
                                     }
-                                    Text(cat.description)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Text(cat.paths.joined(separator: " • "))
-                                        .font(.system(.caption2, design: .monospaced))
-                                        .foregroundStyle(.secondary.opacity(0.8))
                                 }
-
-                                Spacer()
-
-                                if let firstPath = cat.paths.first {
-                                    Button {
-                                        let expanded = NSString(string: firstPath).expandingTildeInPath
-                                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: expanded)
-                                    } label: {
-                                        Image(systemName: "folder")
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .help("Open folder in Finder")
-                                }
-
-                                Text(CleanupManager.formatBytes(cat.sizeBytes))
-                                    .font(.system(.callout, design: .monospaced).bold())
-                                    .foregroundStyle(cat.sizeBytes > 0 && cat.isSelected ? Color.primary : Color.secondary)
-                                    .frame(width: 95, alignment: .trailing)
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
                             Divider()
                         }
                     }
