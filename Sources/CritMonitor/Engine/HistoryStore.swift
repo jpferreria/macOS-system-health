@@ -19,12 +19,14 @@ public struct TimeSeriesPoint: Identifiable, Sendable {
 public final class HistoryStore: @unchecked Sendable {
     private let lock = NSLock()
     private var points: [TimeSeriesPoint] = []
+    private let maxRetentionSeconds: TimeInterval
     private let maxCapacity: Int
 
     // Per-PID memory history (timestamp, bytes) for calculating MB/min growth rate
     private var pidMemoryHistory: [pid_t: [(timestamp: Date, bytes: UInt64)]] = [:]
 
-    public init(maxCapacity: Int = 1440) { // ~1 hour at 2.5s intervals
+    public init(maxRetentionSeconds: TimeInterval = 3600, maxCapacity: Int = 7200) {
+        self.maxRetentionSeconds = maxRetentionSeconds
         self.maxCapacity = maxCapacity
     }
 
@@ -48,9 +50,50 @@ public final class HistoryStore: @unchecked Sendable {
         )
 
         points.append(point)
+
+        let retentionCutoff = snapshot.timestamp.addingTimeInterval(-maxRetentionSeconds)
+        if let firstValidIdx = points.firstIndex(where: { $0.timestamp >= retentionCutoff }), firstValidIdx > 0 {
+            points.removeFirst(firstValidIdx)
+        }
         if points.count > maxCapacity {
             points.removeFirst(points.count - maxCapacity)
         }
+    }
+
+    /// Updates per-PID memory history and computes growth rates (bytes/min) for an entire tick under a single lock.
+    public func updateProcessMemoryHistory(
+        samples: [(pid: pid_t, bytes: UInt64, reset: Bool)],
+        now: Date
+    ) -> [pid_t: Double] {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let activePIDs = Set(samples.map(\.pid))
+        pidMemoryHistory = pidMemoryHistory.filter { activePIDs.contains($0.key) }
+
+        let cutoff = now.addingTimeInterval(-90)
+        var growthRates = [pid_t: Double](minimumCapacity: samples.count)
+
+        for sample in samples {
+            var history = sample.reset ? [] : (pidMemoryHistory[sample.pid] ?? [])
+            history.append((timestamp: now, bytes: sample.bytes))
+            history.removeAll { $0.timestamp < cutoff }
+            pidMemoryHistory[sample.pid] = history
+
+            if let oldest = history.first {
+                let elapsedSeconds = now.timeIntervalSince(oldest.timestamp)
+                if elapsedSeconds >= 10 {
+                    let deltaBytes = Double(Int64(sample.bytes) - Int64(oldest.bytes))
+                    growthRates[sample.pid] = (deltaBytes / elapsedSeconds) * 60.0
+                } else {
+                    growthRates[sample.pid] = 0
+                }
+            } else {
+                growthRates[sample.pid] = 0
+            }
+        }
+
+        return growthRates
     }
 
     public func recordAndCalculateMemoryGrowthPerMin(

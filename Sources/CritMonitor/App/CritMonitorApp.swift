@@ -268,6 +268,105 @@ public struct CritMonitorApp: App {
         precondition(pluggedChargingWatts == 0.0, "Expected 0.0W discharge when plugged in and charging")
         print("  [PASS] BatteryCollector Amperage & Wattage Normalization")
 
+        // 8. Test HistoryStore batched memory history & 1-hour adaptive retention
+        let batchStore = HistoryStore()
+        let t0 = Date().addingTimeInterval(-30)
+        let t1 = Date()
+        _ = batchStore.updateProcessMemoryHistory(
+            samples: [
+                (pid: 101, bytes: 100 * 1024 * 1024, reset: false),
+                (pid: 102, bytes: 200 * 1024 * 1024, reset: false),
+                (pid: 103, bytes: 50 * 1024 * 1024, reset: false)
+            ],
+            now: t0
+        )
+        let rates = batchStore.updateProcessMemoryHistory(
+            samples: [
+                (pid: 101, bytes: 130 * 1024 * 1024, reset: false),
+                (pid: 102, bytes: 250 * 1024 * 1024, reset: true)
+            ],
+            now: t1
+        )
+        let rate101MBPerMin = (rates[101] ?? 0) / (1024 * 1024)
+        precondition(abs(rate101MBPerMin - 60.0) < 0.5, "Expected +60 MB/min for PID 101, got \(rate101MBPerMin)")
+        precondition((rates[102] ?? -1) == 0, "Expected reset PID 102 growth rate to be 0")
+        precondition(rates[103] == nil, "Expected dead PID 103 to be pruned")
+
+        let baseSnap = SystemSnapshot(
+            memory: MemorySystemMetrics(
+                totalRAMBytes: 16 * 1024 * 1024 * 1024,
+                usedRAMBytes: 8 * 1024 * 1024 * 1024,
+                activeBytes: 4 * 1024 * 1024 * 1024,
+                wiredBytes: 2 * 1024 * 1024 * 1024,
+                compressedBytes: 0,
+                freeBytes: 8 * 1024 * 1024 * 1024,
+                swapUsedBytes: 0,
+                swapTotalBytes: 2 * 1024 * 1024 * 1024,
+                pressureLevel: .normal
+            ),
+            storage: StorageSystemMetrics(
+                volumeName: "Macintosh HD",
+                totalDiskBytes: 500 * 1024 * 1024 * 1024,
+                availableDiskBytes: 200 * 1024 * 1024 * 1024,
+                usedDiskBytes: 300 * 1024 * 1024 * 1024,
+                aggregateReadBytesPerSec: 0,
+                aggregateWriteBytesPerSec: 0
+            ),
+            network: NetworkSystemMetrics(
+                primaryInterface: "en0",
+                isConnected: true,
+                rxBytesPerSec: 0,
+                txBytesPerSec: 0,
+                totalRxBytes: 0,
+                totalTxBytes: 0,
+                packetErrorsPerSec: 0,
+                retransmitRatePercent: 0
+            ),
+            battery: BatterySystemMetrics(
+                hasBattery: true,
+                isCharging: false,
+                isPluggedIn: true,
+                chargePercent: 95.0,
+                healthPercent: 100.0,
+                cycleCount: 10,
+                dischargeWatts: 0,
+                timeRemainingMinutes: nil,
+                thermalState: .nominal,
+                totalCPUUsagePercent: 10.0
+            ),
+            processes: []
+        )
+        let anchorNow = Date()
+        for i in 0..<3600 {
+            let ts = anchorNow.addingTimeInterval(-Double(3599 - i) * 0.99)
+            let ptSnap = SystemSnapshot(
+                timestamp: ts,
+                memory: baseSnap.memory,
+                storage: baseSnap.storage,
+                network: baseSnap.network,
+                battery: baseSnap.battery,
+                processes: []
+            )
+            batchStore.append(snapshot: ptSnap)
+        }
+        let retained = batchStore.recentPoints(lastSeconds: 3600)
+        precondition(retained.count == 3600, "Expected 3600 retained points for 1h window, got \(retained.count)")
+        print("  [PASS] HistoryStore Batched Locking & 1h Retention")
+
+        // 9. Test NettopStreamCollector PTY live streaming and clean shutdown
+        let stream = NettopStreamCollector(sampleIntervalSeconds: 1)
+        stream.start()
+        var streamSamples: [pid_t: RawProcessNetSample] = [:]
+        for _ in 0..<20 {
+            Thread.sleep(forTimeInterval: 0.1)
+            streamSamples = stream.latestSamples()
+            if !streamSamples.isEmpty { break }
+        }
+        stream.stop()
+        Thread.sleep(forTimeInterval: 0.1)
+        precondition(!streamSamples.isEmpty, "Expected NettopStreamCollector to emit non-empty per-PID samples")
+        print("  [PASS] NettopStreamCollector PTY Live Stream (\(streamSamples.count) PIDs)")
+
         print("All CritMonitor verification checks passed!")
         Foundation.exit(0)
     }

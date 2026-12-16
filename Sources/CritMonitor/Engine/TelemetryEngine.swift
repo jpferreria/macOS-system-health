@@ -8,10 +8,16 @@ public actor TelemetryEngine {
 
     private let historyStore: HistoryStore
     private let issueDetector: IssueDetector
+    private let nettopStream: NettopStreamCollector?
 
-    public init(historyStore: HistoryStore, issueDetector: IssueDetector) {
+    public init(
+        historyStore: HistoryStore,
+        issueDetector: IssueDetector,
+        nettopStream: NettopStreamCollector? = nil
+    ) {
         self.historyStore = historyStore
         self.issueDetector = issueDetector
+        self.nettopStream = nettopStream
     }
 
     public func collectSnapshotAndEvaluate(
@@ -27,8 +33,16 @@ public actor TelemetryEngine {
 
         // 1. Collect raw per-process samples and network samples
         let currentProcSamples = ProcessEnumerator.sampleAllProcesses()
-        let currentNetSamples = NetworkCollector.samplePerProcessNetwork()
+        let currentNetSamples = nettopStream?.latestSamples() ?? NetworkCollector.samplePerProcessNetwork()
         let currentIfSample = NetworkCollector.sampleSystemInterfaces()
+
+        // Batch-update per-PID memory history under a single lock
+        let memBatch: [(pid: pid_t, bytes: UInt64, reset: Bool)] = currentProcSamples.map { pid, raw in
+            let prevRaw = previousProcessSamples[pid]
+            let pidReused = (prevRaw != nil && prevRaw!.startTimeSec != raw.startTimeSec)
+            return (pid: pid, bytes: raw.physFootprintBytes, reset: pidReused)
+        }
+        let growthRates = historyStore.updateProcessMemoryHistory(samples: memBatch, now: now)
 
         // 2. Compute per-process deltas & metrics
         var processMetricsList: [ProcessMetrics] = []
@@ -53,9 +67,6 @@ public actor TelemetryEngine {
             var idleWakeupsRate: Double = 0
 
             let prevRaw = previousProcessSamples[pid]
-            if let prevRaw, prevRaw.startTimeSec != raw.startTimeSec {
-                historyStore.resetPID(pid)
-            }
             let sameProcessAsPrevious = elapsedSeconds > 0
                 && prevRaw != nil
                 && raw.startTimeSec == prevRaw!.startTimeSec
@@ -89,11 +100,7 @@ public actor TelemetryEngine {
                 }
             }
 
-            let growthRatePerMin = historyStore.recordAndCalculateMemoryGrowthPerMin(
-                pid: pid,
-                currentBytes: raw.physFootprintBytes,
-                now: now
-            )
+            let growthRatePerMin = growthRates[pid] ?? 0
 
             // Composite Energy Impact Score (modeled on Activity Monitor: CPU% + wakeups + disk/net activity)
             let wakeupPenalty = min(50.0, idleWakeupsRate * 0.08)
@@ -131,8 +138,6 @@ public actor TelemetryEngine {
             )
             processMetricsList.append(metrics)
         }
-
-        historyStore.pruneDeadPIDs(activePIDs: Set(currentProcSamples.keys))
 
         // Sort processes by default by composite resource consumption
         processMetricsList.sort { a, b in

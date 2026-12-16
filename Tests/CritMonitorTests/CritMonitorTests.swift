@@ -240,4 +240,95 @@ final class CritMonitorTests: XCTestCase {
         )
         XCTAssertEqual(pluggedChargingWatts, 0.0)
     }
+
+    func testHistoryStoreBatchedMemoryAndRetention() {
+        let store = HistoryStore()
+        let t0 = Date().addingTimeInterval(-30)
+        let t1 = Date()
+
+        _ = store.updateProcessMemoryHistory(
+            samples: [
+                (pid: 101, bytes: 100 * 1024 * 1024, reset: false),
+                (pid: 102, bytes: 200 * 1024 * 1024, reset: false),
+                (pid: 103, bytes: 50 * 1024 * 1024, reset: false)
+            ],
+            now: t0
+        )
+        let rates = store.updateProcessMemoryHistory(
+            samples: [
+                (pid: 101, bytes: 130 * 1024 * 1024, reset: false),
+                (pid: 102, bytes: 250 * 1024 * 1024, reset: true)
+            ],
+            now: t1
+        )
+        let rate101MBPerMin = (rates[101] ?? 0) / (1024 * 1024)
+        XCTAssertEqual(rate101MBPerMin, 60.0, accuracy: 0.5)
+        XCTAssertEqual(rates[102], 0)
+        XCTAssertNil(rates[103])
+
+        let anchorNow = Date()
+        for i in 0..<3600 {
+            let ts = anchorNow.addingTimeInterval(-Double(3599 - i) * 0.99)
+            let snap = SystemSnapshot(
+                timestamp: ts,
+                memory: MemorySystemMetrics(
+                    totalRAMBytes: 16 * 1024 * 1024 * 1024,
+                    usedRAMBytes: 8 * 1024 * 1024 * 1024,
+                    activeBytes: 4 * 1024 * 1024 * 1024,
+                    wiredBytes: 2 * 1024 * 1024 * 1024,
+                    compressedBytes: 0,
+                    freeBytes: 8 * 1024 * 1024 * 1024,
+                    swapUsedBytes: 0,
+                    swapTotalBytes: 2 * 1024 * 1024 * 1024,
+                    pressureLevel: .normal
+                ),
+                storage: StorageSystemMetrics(
+                    volumeName: "Macintosh HD",
+                    totalDiskBytes: 500 * 1024 * 1024 * 1024,
+                    availableDiskBytes: 200 * 1024 * 1024 * 1024,
+                    usedDiskBytes: 300 * 1024 * 1024 * 1024,
+                    aggregateReadBytesPerSec: 0,
+                    aggregateWriteBytesPerSec: 0
+                ),
+                network: NetworkSystemMetrics(
+                    primaryInterface: "en0",
+                    isConnected: true,
+                    rxBytesPerSec: 0,
+                    txBytesPerSec: 0,
+                    totalRxBytes: 0,
+                    totalTxBytes: 0,
+                    packetErrorsPerSec: 0,
+                    retransmitRatePercent: 0
+                ),
+                battery: BatterySystemMetrics(
+                    hasBattery: true,
+                    isCharging: false,
+                    isPluggedIn: true,
+                    chargePercent: 95.0,
+                    healthPercent: 100.0,
+                    cycleCount: 10,
+                    dischargeWatts: 0,
+                    timeRemainingMinutes: nil,
+                    thermalState: .nominal,
+                    totalCPUUsagePercent: 10.0
+                ),
+                processes: []
+            )
+            store.append(snapshot: snap)
+        }
+        XCTAssertEqual(store.recentPoints(lastSeconds: 3600).count, 3600)
+    }
+
+    func testNettopStreamCollectorLiveStream() {
+        let stream = NettopStreamCollector(sampleIntervalSeconds: 1)
+        stream.start()
+        var samples: [pid_t: RawProcessNetSample] = [:]
+        for _ in 0..<20 {
+            Thread.sleep(forTimeInterval: 0.1)
+            samples = stream.latestSamples()
+            if !samples.isEmpty { break }
+        }
+        stream.stop()
+        XCTAssertFalse(samples.isEmpty)
+    }
 }

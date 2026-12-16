@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AppKit
 import Combine
 
 public enum NavigationDestination: Hashable, Identifiable {
@@ -49,13 +50,22 @@ public final class AppState: ObservableObject {
 
     private let historyStore = HistoryStore()
     private let issueDetector = IssueDetector()
+    private let nettopStream: NettopStreamCollector?
     private let telemetryEngine: TelemetryEngine
     private var pollingTask: Task<Void, Never>?
+    private var terminationObserver: NSObjectProtocol?
 
     public init() {
-        self.telemetryEngine = TelemetryEngine(historyStore: historyStore, issueDetector: issueDetector)
         let isCLI = CommandLine.arguments.contains("--cli-check") || CommandLine.arguments.contains("--self-test")
         if !isCLI {
+            let stream = NettopStreamCollector(sampleIntervalSeconds: 2)
+            stream.start()
+            self.nettopStream = stream
+            self.telemetryEngine = TelemetryEngine(
+                historyStore: historyStore,
+                issueDetector: issueDetector,
+                nettopStream: stream
+            )
             NotificationManager.shared.configureIfPossible()
             NotificationManager.shared.onActionTriggered = { [weak self] message in
                 Task { @MainActor in
@@ -63,8 +73,25 @@ public final class AppState: ObservableObject {
                     await self?.refreshNow()
                 }
             }
+            self.terminationObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.willTerminateNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                stream.stop()
+                Task { @MainActor in
+                    self?.pollingTask?.cancel()
+                }
+            }
             startMonitoringLoop()
+        } else {
+            self.nettopStream = nil
+            self.telemetryEngine = TelemetryEngine(historyStore: historyStore, issueDetector: issueDetector)
         }
+    }
+
+    deinit {
+        nettopStream?.stop()
     }
 
     public func startMonitoringLoop() {
