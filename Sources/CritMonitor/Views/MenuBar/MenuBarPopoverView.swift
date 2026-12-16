@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CritMonitorCore
 
 public struct MenuBarPopoverView: View {
     @ObservedObject var appState: AppState

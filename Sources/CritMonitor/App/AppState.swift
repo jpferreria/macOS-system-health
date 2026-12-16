@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import AppKit
 import Combine
+import CritMonitorCore
 
 public enum NavigationDestination: Hashable, Identifiable {
     case overview
@@ -115,6 +116,7 @@ public final class AppState: ObservableObject {
     private var pollingTask: Task<Void, Never>?
     private var terminationObserver: NSObjectProtocol?
     private var windowCloseObserver: NSObjectProtocol?
+    private var signalSources: [DispatchSourceSignal] = []
     private var lastHistorySave: Date = Date()
 
     public init() {
@@ -172,6 +174,21 @@ public final class AppState: ObservableObject {
                         NSApp.setActivationPolicy(.accessory)
                     }
                 }
+            }
+            let sigQueue = DispatchQueue.global(qos: .userInitiated)
+            self.signalSources = [SIGTERM, SIGINT].map { sig in
+                Darwin.signal(sig, SIG_IGN)
+                let src = DispatchSource.makeSignalSource(signal: sig, queue: sigQueue)
+                src.setEventHandler { [weak self] in
+                    stream.stop()
+                    store.saveToDisk()
+                    Task { @MainActor in
+                        self?.pollingTask?.cancel()
+                    }
+                    Foundation.exit(0)
+                }
+                src.resume()
+                return src
             }
             startMonitoringLoop()
         } else {
@@ -501,14 +518,4 @@ public final class AppState: ObservableObject {
     public func issues(for subsystem: SubsystemType) -> [CriticalIssue] {
         activeIssues.filter { $0.subsystem == subsystem }
     }
-}
-
-public enum ProcessSortField: String, CaseIterable, Identifiable {
-    case memory = "Memory"
-    case cpu = "CPU %"
-    case energy = "Energy Impact"
-    case diskWrite = "Disk Write/s"
-    case network = "Network I/O"
-
-    public var id: String { rawValue }
 }

@@ -194,11 +194,21 @@ public final class NettopStreamCollector: @unchecked Sendable {
         currentMasterFD = -1
         lock.unlock()
 
-        if let proc, proc.isRunning {
-            proc.terminate()
-        }
         if fd >= 0 {
             Darwin.close(fd)
+        }
+        if let proc {
+            if proc.isRunning {
+                proc.terminate()
+                for _ in 0..<5 {
+                    if !proc.isRunning { break }
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+                if proc.isRunning {
+                    Darwin.kill(proc.processIdentifier, SIGKILL)
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+            }
         }
     }
 

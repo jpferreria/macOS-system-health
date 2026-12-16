@@ -1,4 +1,5 @@
 import SwiftUI
+import CritMonitorCore
 
 public struct ProcessInspectorSheet: View {
     let process: ProcessMetrics

@@ -114,3 +114,13 @@ public struct ProcessOpenConnection: Identifiable, Hashable, Sendable {
         self.state = state
     }
 }
+
+public enum ProcessSortField: String, CaseIterable, Identifiable, Sendable {
+    case memory = "Memory"
+    case cpu = "CPU %"
+    case energy = "Energy Impact"
+    case diskWrite = "Disk Write/s"
+    case network = "Network I/O"
+
+    public var id: String { rawValue }
+}

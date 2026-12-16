@@ -1,4 +1,5 @@
 import SwiftUI
+import CritMonitorCore
 
 public struct ProcessTableView: View {
     @ObservedObject var appState: AppState

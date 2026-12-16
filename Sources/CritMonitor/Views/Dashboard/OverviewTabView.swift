@@ -1,5 +1,6 @@
 import SwiftUI
 import Charts
+import CritMonitorCore
 
 public struct OverviewTabView: View {
     @ObservedObject var appState: AppState

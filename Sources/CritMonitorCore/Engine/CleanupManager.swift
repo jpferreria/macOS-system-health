@@ -1,5 +1,4 @@
 import Foundation
-import SwiftUI
 import Combine
 
 public struct CleanupItemPreview: Identifiable, Hashable, Sendable {

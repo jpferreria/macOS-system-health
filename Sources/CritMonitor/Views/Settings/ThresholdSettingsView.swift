@@ -1,4 +1,5 @@
 import SwiftUI
+import CritMonitorCore
 
 public struct ThresholdSettingsView: View {
     @ObservedObject var appState: AppState

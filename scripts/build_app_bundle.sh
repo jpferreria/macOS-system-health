@@ -121,6 +121,7 @@ echo "Successfully built $PROJECT_DIR/CritMonitor.app"
 
 if [[ "$INSTALL_TO_APPS" == "--install" ]]; then
     pkill -x CritMonitor || true
+    sleep 0.4
     rm -rf "/Applications/CritMonitor.app"
     cp -R "$APP_DIR" "/Applications/CritMonitor.app"
     echo "Installed to /Applications/CritMonitor.app"

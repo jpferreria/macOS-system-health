@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CritMonitorCore
 
 @main
 public struct CritMonitorApp: App {
