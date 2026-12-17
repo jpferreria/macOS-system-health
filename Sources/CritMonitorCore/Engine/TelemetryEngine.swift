@@ -4,6 +4,7 @@ public actor TelemetryEngine {
     private var previousTimestamp: Date?
     private var previousProcessSamples: [pid_t: RawProcessSample] = [:]
     private var previousNetSamples: [pid_t: RawProcessNetSample] = [:]
+    private var previousNetGeneration: UInt64?
     private var previousInterfaceSample: RawInterfaceSample?
 
     private let historyStore: HistoryStore
@@ -33,7 +34,9 @@ public actor TelemetryEngine {
 
         // 1. Collect raw per-process samples and network samples
         let currentProcSamples = ProcessEnumerator.sampleAllProcesses()
-        let currentNetSamples = nettopStream?.latestSamples() ?? NetworkCollector.samplePerProcessNetwork()
+        let netStreamSnapshot = nettopStream?.latestSnapshotWithGeneration()
+        let currentNetSamples = netStreamSnapshot?.samples ?? NetworkCollector.samplePerProcessNetwork()
+        let sameNetGeneration = (netStreamSnapshot == nil) || (previousNetGeneration == netStreamSnapshot?.generation)
         let currentIfSample = NetworkCollector.sampleSystemInterfaces()
 
         // Batch-update per-PID memory history under a single lock
@@ -88,7 +91,7 @@ public actor TelemetryEngine {
                 }
             }
 
-            if sameProcessAsPrevious, let curNet = netRaw, let prevNet = previousNetSamples[pid] {
+            if sameProcessAsPrevious && sameNetGeneration, let curNet = netRaw, let prevNet = previousNetSamples[pid] {
                 if curNet.bytesIn >= prevNet.bytesIn {
                     netRxRate = Double(curNet.bytesIn - prevNet.bytesIn) / elapsedSeconds
                 }
@@ -185,6 +188,7 @@ public actor TelemetryEngine {
         self.previousTimestamp = now
         self.previousProcessSamples = currentProcSamples
         self.previousNetSamples = currentNetSamples
+        self.previousNetGeneration = netStreamSnapshot?.generation
         self.previousInterfaceSample = currentIfSample
 
         let snapshot = SystemSnapshot(

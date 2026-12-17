@@ -80,12 +80,12 @@ public enum NetworkCollector {
         )
     }
 
-    /// Runs a single snapshot of `/usr/bin/nettop -P -L 1 -J bytes_in,bytes_out,re-tx -x`
+    /// Runs a single snapshot of `/usr/bin/nettop -n -P -L 1 -J bytes_in,bytes_out,re-tx -x`
     /// to obtain per-PID cumulative bytes and TCP retransmissions under standard user permissions.
     public static func samplePerProcessNetwork() -> [pid_t: RawProcessNetSample] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/nettop")
-        process.arguments = ["-P", "-L", "1", "-J", "bytes_in,bytes_out,re-tx", "-x"]
+        process.arguments = ["-n", "-P", "-L", "1", "-J", "bytes_in,bytes_out,re-tx", "-x"]
 
         let pipe = Pipe()
         process.standardInput = FileHandle.nullDevice
@@ -154,18 +154,34 @@ public enum NetworkCollector {
 public final class NettopStreamCollector: @unchecked Sendable {
     private let lock = NSLock()
     private var latestSnapshot: [pid_t: RawProcessNetSample] = [:]
+    private var currentGeneration: UInt64 = 0
     private var isRunning: Bool = false
     private var currentProcess: Process?
     private var currentMasterFD: Int32 = -1
     private let sampleIntervalSeconds: Int
+    private let recycleIntervalSeconds: TimeInterval
     private let queue = DispatchQueue(label: "com.critmonitor.nettop-stream", qos: .utility)
 
-    public init(sampleIntervalSeconds: Int = 2) {
+    public init(sampleIntervalSeconds: Int = 2, recycleIntervalSeconds: TimeInterval = 900.0) {
         self.sampleIntervalSeconds = max(1, sampleIntervalSeconds)
+        self.recycleIntervalSeconds = max(5.0, recycleIntervalSeconds)
     }
 
     deinit {
         stop()
+    }
+
+    private static func terminateProcessSafely(_ proc: Process) {
+        guard proc.isRunning else { return }
+        proc.terminate()
+        for _ in 0..<5 {
+            if !proc.isRunning { break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if proc.isRunning {
+            Darwin.kill(proc.processIdentifier, SIGKILL)
+            Thread.sleep(forTimeInterval: 0.05)
+        }
     }
 
     public func start() {
@@ -198,17 +214,7 @@ public final class NettopStreamCollector: @unchecked Sendable {
             Darwin.close(fd)
         }
         if let proc {
-            if proc.isRunning {
-                proc.terminate()
-                for _ in 0..<5 {
-                    if !proc.isRunning { break }
-                    Thread.sleep(forTimeInterval: 0.05)
-                }
-                if proc.isRunning {
-                    Darwin.kill(proc.processIdentifier, SIGKILL)
-                    Thread.sleep(forTimeInterval: 0.05)
-                }
-            }
+            Self.terminateProcessSafely(proc)
         }
     }
 
@@ -216,6 +222,12 @@ public final class NettopStreamCollector: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return latestSnapshot
+    }
+
+    public func latestSnapshotWithGeneration() -> (generation: UInt64, samples: [pid_t: RawProcessNetSample]) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (currentGeneration, latestSnapshot)
     }
 
     private func shouldContinueRunning() -> Bool {
@@ -251,13 +263,16 @@ public final class NettopStreamCollector: @unchecked Sendable {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/nettop")
             process.arguments = [
+                "-n",
                 "-P",
                 "-L", "0",
                 "-J", "bytes_in,bytes_out,re-tx",
                 "-x",
                 "-s", "\(sampleIntervalSeconds)"
             ]
-            process.standardInput = FileHandle.nullDevice
+            // Keep stdin attached to the open PTY slave so nettop's STDIN kqueue source
+            // stays idle instead of spinning in a 100%+ CPU EOF loop on /dev/null.
+            process.standardInput = FileHandle(fileDescriptor: slaveFD, closeOnDealloc: false)
             process.standardOutput = FileHandle(fileDescriptor: slaveFD, closeOnDealloc: false)
             process.standardError = FileHandle.nullDevice
 
@@ -278,23 +293,29 @@ public final class NettopStreamCollector: @unchecked Sendable {
             if stillRunning {
                 currentProcess = process
                 currentMasterFD = masterFD
+                currentGeneration &+= 1
             }
             lock.unlock()
 
             if !stillRunning {
-                if process.isRunning {
-                    process.terminate()
-                }
+                Self.terminateProcessSafely(process)
                 process.waitUntilExit()
                 Darwin.close(masterFD)
                 return
             }
 
+            let sessionStart = Date()
+            var didPlannedRecycle = false
             var lineBuffer = Data()
             var inProgressFrame: [pid_t: RawProcessNetSample] = [:]
             var readBuffer = [UInt8](repeating: 0, count: 65536)
 
             while shouldContinueRunning() {
+                if Date().timeIntervalSince(sessionStart) >= recycleIntervalSeconds {
+                    didPlannedRecycle = true
+                    break
+                }
+
                 var pfd = pollfd(fd: masterFD, events: Int16(POLLIN), revents: 0)
                 let pollResult = Darwin.poll(&pfd, 1, 150)
 
@@ -356,9 +377,7 @@ public final class NettopStreamCollector: @unchecked Sendable {
             }
             lock.unlock()
 
-            if process.isRunning {
-                process.terminate()
-            }
+            Self.terminateProcessSafely(process)
             process.waitUntilExit()
 
             if fdToClose >= 0 {
@@ -366,7 +385,7 @@ public final class NettopStreamCollector: @unchecked Sendable {
             }
 
             if shouldContinueRunning() {
-                Thread.sleep(forTimeInterval: 2.0)
+                Thread.sleep(forTimeInterval: didPlannedRecycle ? 0.1 : 2.0)
             }
         }
     }

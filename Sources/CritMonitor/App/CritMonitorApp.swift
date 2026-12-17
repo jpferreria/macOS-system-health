@@ -357,16 +357,20 @@ public struct CritMonitorApp: App {
         // 9. Test NettopStreamCollector PTY live streaming and clean shutdown
         let stream = NettopStreamCollector(sampleIntervalSeconds: 1)
         stream.start()
+        var streamGen: UInt64 = 0
         var streamSamples: [pid_t: RawProcessNetSample] = [:]
         for _ in 0..<20 {
             Thread.sleep(forTimeInterval: 0.1)
-            streamSamples = stream.latestSamples()
+            let snap = stream.latestSnapshotWithGeneration()
+            streamGen = snap.generation
+            streamSamples = snap.samples
             if !streamSamples.isEmpty { break }
         }
         stream.stop()
         Thread.sleep(forTimeInterval: 0.1)
+        precondition(streamGen >= 1, "Expected NettopStreamCollector generation >= 1, got \(streamGen)")
         precondition(!streamSamples.isEmpty, "Expected NettopStreamCollector to emit non-empty per-PID samples")
-        print("  [PASS] NettopStreamCollector PTY Live Stream (\(streamSamples.count) PIDs)")
+        print("  [PASS] NettopStreamCollector PTY Live Stream (\(streamSamples.count) PIDs, gen \(streamGen))")
 
         // 10. Test Allowlist & Snooze filtering
         var allowConfig = ThresholdConfig.default

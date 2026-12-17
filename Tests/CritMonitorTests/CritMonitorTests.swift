@@ -261,13 +261,17 @@ struct CritMonitorTests {
     func nettopStreamCollectorLiveStream() {
         let stream = NettopStreamCollector(sampleIntervalSeconds: 1)
         stream.start()
+        var generation: UInt64 = 0
         var samples: [pid_t: RawProcessNetSample] = [:]
         for _ in 0..<25 {
             Thread.sleep(forTimeInterval: 0.1)
-            samples = stream.latestSamples()
+            let snap = stream.latestSnapshotWithGeneration()
+            generation = snap.generation
+            samples = snap.samples
             if !samples.isEmpty { break }
         }
         stream.stop()
+        #expect(generation >= 1)
         #expect(!samples.isEmpty)
     }
 
