@@ -28,6 +28,11 @@ A native **Swift / SwiftUI** macOS application (`MenuBarExtra` widget + Main Das
 
 ## Quick Start
 
+### Download Installer (`.dmg`)
+Download [`resources/CritMonitor-1.0.0.dmg`](resources/CritMonitor-1.0.0.dmg), open it, and drag **CritMonitor.app** into **Applications**.
+
+> **Note (Gatekeeper / Ad-Hoc Signature)**: Because the prebuilt `.app` is ad-hoc signed, if macOS Gatekeeper prompts on first launch, right-click **CritMonitor.app** → **Open** (or run `xattr -cr /Applications/CritMonitor.app`).
+
 ### 1. Run Unit Tests (Swift Testing)
 ```bash
 swift test
@@ -38,8 +43,11 @@ swift test
 swift run CritMonitor --cli-check
 ```
 
-### 3. Build & Install the Native Release `.app` Bundle
+### 3. Build, Package & Install from Source
 ```bash
 ./scripts/build_app_bundle.sh release --install
 open /Applications/CritMonitor.app
+
+# Or build a distributable DMG in resources/
+./scripts/create_dmg.sh 1.0.0
 ```
